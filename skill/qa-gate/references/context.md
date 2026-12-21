@@ -56,8 +56,8 @@ Read this file once per task if a context field is unclear; otherwise skip. Then
 - one target reference only when its `verification` is not `local`.
 
 Do not load every reference, and never use a reference for an inactive area.
-Targets with `verification: manual` must not be reported as PASS; name the
-manual check instead.
+Targets with `verification: manual` emit `C006` and verdict `UNVERIFIED`; name
+the manual check instead, and never report them as `PASS`.
 
 ## Privacy
 

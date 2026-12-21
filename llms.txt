@@ -5,24 +5,27 @@ Core philosophy: an AI agent cannot reliably grade its own work, so gates are en
 
 ## Repository Map
 
-- `README.md` — Overview, installation (`node engine/qa.mjs install --target <dir>`), honest IDE support status, and known limits.
+- `README.md` — Overview, installation (`node engine/qa.mjs install --target <dir>`), verdicts & agent output, honest IDE support status, and known limits.
 - `CHANGELOG.md` — Release history and verified IDE status.
-- `package.json` — Package metadata (`npm test` runs `tests/qa.test.mjs` and `tests/adapters.test.mjs`).
+- `package.json` — Package metadata (`npm test` runs `tests/qa.test.mjs`, `tests/adapters.test.mjs`, `tests/docs.test.mjs`, `tests/verdict.test.mjs`).
 - `AGENTS.md` — Rules for AI agents modifying this repository.
-- `schema/qa.config.schema.json` — JSON Schema (draft 2020-12) for `qa.config.json`.
+- `schema/qa.config.schema.json` — JSON Schema (draft 2020-12) for `qa.config.json` (`docs`, `flakes`, profile `staticOnly`).
 - `templates/` — Starter `qa.config.example.json`, `AGENTS.block.md`, GitHub Actions workflows (`qa-gate.workflow.yml`, `qa-gate-multi-ide.yml`), `CODEOWNERS.example`.
+- `docs/single-source.md` — Opt-in `docs` config: note frontmatter, index sync, canonical values, topic conflicts/supersede precedence, Q&A sheet, `docs lint|pack|qa`.
+- `docs/upgrade.md` — `0.2.0 → 0.3.0` one-time upgrade, `update` flow, and update-safety guarantees.
 - `scripts/run-evals.mjs` — Cross-OS eval fixture validator.
 
 ## Engine (`engine/`)
 
-- `engine/qa.mjs` — Core CLI & deterministic gate engine (~1,900 lines). Key sections:
-  - `RULES` & `DEFAULT_CONFIG` (~lines 17–130)
-  - `validateConfig` & `validateConfigWarnings` (`C001`, `C008`, ~lines 135–220)
-  - Context & routing (`resolveContext`, `route`, `LANGUAGE_ADAPTERS`, `PLATFORM_ADAPTERS`, ~lines 225–560)
-  - Static & test integrity gates (`gateTestIntegrity`, `gateDepsOnline`, `gateDesignTokens`, ~lines 740–1060)
-  - `runCheck` (~lines 1140–1255)
-  - Pre-tool & stop hook engine (`decidePreTool`, `hookPreFor`, `hookStopFor`, ~lines 1410–1505)
-  - `doctor`, `init`, `install`, `main` (~lines 1575–1930)
+- `engine/qa.mjs` — Core CLI & deterministic gate engine (~3,000 lines). Key sections:
+  - `RULES` & `DEFAULT_CONFIG` (includes `X001`–`X002`, `N001`–`N012`, `flakes`, `docs`)
+  - `mergeConfig`, `validateConfig` & `validateConfigWarnings` (`C001`, `C008`)
+  - Context & routing (`resolveContext`, `route`, `LANGUAGE_ADAPTERS`, `PLATFORM_ADAPTERS`)
+  - Static & test integrity gates (`gateTestIntegrity`, `gateDepsOnline`, `gateDesignTokens`, docs gates)
+  - `runCheck` (verdicts, conditional `C002`, flaky rerun protocol, `C006`)
+  - Output contracts (`summaryLine`, `formatReport`, `formatCheck`)
+  - Pre-tool & stop hook engine (`decidePreTool`, `hookPreFor`, `hookStopFor`)
+  - `doctor`, `init`, `install`, `update`, `docs`, `main`
 - `engine/adapters/` — Multi-IDE adapter modules:
   - `interface.mjs` — Adapter v1 contract and single-source `AGENTS_BLOCK`.
   - `detect.mjs` — Multi-IDE detection (`detectIdes`, `resolveIdeSelection`, `adapterProtectedGlobs`).
@@ -40,5 +43,7 @@ Core philosophy: an AI agent cannot reliably grade its own work, so gates are en
 
 ## Tests (`tests/`)
 
-- `tests/qa.test.mjs` — 80 core engine, hook bypass (`HK-01`..`HK-06`), context (`CTX-01`..`CTX-07`), and regression tests.
-- `tests/adapters.test.mjs` — 6 multi-IDE adapter contract, normalization, and anti-drift tests.
+- `tests/qa.test.mjs` — 89 core engine, hook bypass (`HK-01`..`HK-06`), context (`CTX-01`..`CTX-11`), format/artifact, and regression tests.
+- `tests/adapters.test.mjs` — 8 multi-IDE adapter contract, normalization, `AGENTS_BLOCK` sync/budget, and anti-drift tests.
+- `tests/docs.test.mjs` — 17 docs single-source tests (frontmatter arrays, note lint, `N001`–`N012` canonical + topic conflicts/supersede/Q&A, stale withholding, `docs pack`/`docs qa`, CLI exit code, `check` integration).
+- `tests/verdict.test.mjs` — 10 verdict, agent output, conditional `C002`, flaky rerun, and update-safety tests.

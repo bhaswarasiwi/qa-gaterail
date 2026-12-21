@@ -1,6 +1,6 @@
 # qa-gate-kit
 
-**Deterministic QA agent skill & guardrails for AI coding agents (Claude Code, OpenCode, Antigravity, Cursor, Cline). Ultra-low context (~240 tokens/turn) with zero-LLM gate execution.**
+**Deterministic QA agent skill & guardrails for AI coding agents (Claude Code, OpenCode, Antigravity, Cursor, Cline). Ultra-low context (~305 tokens/turn) with zero-LLM gate execution.**
 
 [![tests](https://github.com/bhaswarasiwi/qa-gaterail/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/bhaswarasiwi/qa-gaterail/actions/workflows/test.yml)
 [![Node](https://img.shields.io/badge/node-%E2%89%A518-brightgreen)](https://nodejs.org)
@@ -14,11 +14,11 @@
 
 This kit is designed to stay out of your context window while keeping checks deterministic. Here is the exact cost breakdown—what is **zero** and what **still costs tokens**:
 
-- **Zero LLM tokens to execute gates:** Every rule (`P001`–`P002`, `S001`–`S003`, `T001`–`T004`, `K001`–`K003`, `D001`–`D006`, `D101`, `F001`–`F004`, `B001`, `C001`–`C008`, `R001`–`R003`) runs as deterministic Node.js code, not a prompt. `node .qa/qa.mjs check --run` spends **0 model tokens** to produce a verdict.
-- **Ultra-low context overhead (~240 tokens/turn):**
-  - `AGENTS.md` block: ≈183 tokens/turn (enforced limit: 250).
-  - `SKILL.md` listing (`name` + `description`): ≈55 tokens/turn.
-  - `SKILL.md` body (≈430 tokens) and `references/*.md` (≈375 tokens) load **on demand**, only for the active area (`backend` vs `frontend`, plus one language/platform/target reference when needed).
+- **Zero LLM tokens to execute gates:** Every rule (`P001`–`P002`, `S001`–`S003`, `T001`–`T004`, `K001`–`K003`, `D001`–`D006`, `D101`, `F001`–`F004`, `N001`–`N012`, `B001`, `C001`–`C008`, `R001`–`R003`, `X001`–`X002`) runs as deterministic Node.js code, not a prompt. `node .qa/qa.mjs check --run` spends **0 model tokens** to produce a verdict.
+- **Ultra-low context overhead (~305 tokens/turn):**
+  - `AGENTS.md` block: ≈239 tokens/turn (enforced limit: 250).
+  - `SKILL.md` listing (`name` + `description`): ≈68 tokens/turn.
+  - `SKILL.md` body (≈1,300 tokens, limit 1,500) and `references/*.md` (each ≤1,500 tokens) load **on demand**, only for the active area (`backend` vs `frontend`, plus one language/platform/target reference when needed).
   - *Note:* Token counts are estimated as `characters ÷ 3.2`, not measured with a model-specific tokenizer.
 - **What is NOT zero (we do not pretend otherwise):**
   - **Agent task tokens:** The model still spends tokens reading the codebase, editing files, and fixing failures. The saving is on *grading*, not on doing the task.
@@ -53,7 +53,7 @@ node qa-gaterail/engine/qa.mjs install --target /path/to/app --ide auto
 
 # 3. Verify installation
 cd /path/to/app
-node .qa/qa.mjs doctor   # everything should be ok, except warn on CODEOWNERS and info on branch-protection
+node .qa/qa.mjs doctor   # expected warns: CODEOWNERS, ci.deps (replace the TODO(human) install step), plus info on branch-protection
 git add -A && git commit -m "chore: add qa-gate"
 ```
 
@@ -97,11 +97,63 @@ If probe 1 or 2 is not blocked, hooks are not wired up or the host payload diffe
 | Secrets | `K001`–`K003` | Hardcoded API keys/private keys, `.env` files, suspicious credential literals |
 | Dependencies | `D001`–`D006` | Unapproved new deps, install scripts, lockfile churn, missing/young npm & PyPI packages, `npm audit` CVEs |
 | Design tokens | `F001`–`F004` | Literal hex/rgb/hsl colors, inline styles, arbitrary `px` outside token files |
+| Docs single source | `N001`–`N012` | Note IDs/owner/freshness/`verified_by` tests, index sync, canonical values copied or drifted, topic conflicts and supersede links (opt-in `docs`) |
 | Shell bypass | `B001` | `--no-verify`, `-n`, `core.hooksPath`, `HUSKY=0`, `bash -c`, force push, writes via `python`/`node`/`dd` |
-| Config & context | `C001`–`C008` | Invalid config, no commands run (`C002`), inline `qa-ignore` (`C003`), drift (`C004`–`C007`), unknown fields (`C008`) |
+| Config & context | `C001`–`C008` | Invalid config, no commands run for an active profile (`C002`), inline `qa-ignore` (`C003`), drift (`C004`–`C007`), manual target (`C006`), unknown fields (`C008`) |
+| Command execution | `X001`–`X002` | Failing profile command (`X001`); flaky command that only passed on rerun (`X002`, opt-in `flakes.rerun`) |
 | Phase & state | `R001`–`R003`, `D101` | Missing/understated/foreign-SHA phase reports, illegal state machine transitions |
 
 Full rule catalog: [engine/qa.mjs](./engine/qa.mjs) (`RULES`).
+
+### Verdicts & agent output
+
+`check` reports one explicit verdict instead of a bare pass/fail, and exit code stays `0` only when `errors=0`:
+
+| Verdict | Meaning |
+|---|---|
+| `PASS` | Static gates passed, and at least one configured command ran and passed. |
+| `PASS_STATIC_ONLY` | Static gates passed but no command ran (`--run` not used, no active profile, all profiles `staticOnly`, or no commands configured on an unmapped/docs-only change). |
+| `FAIL` | At least one error (`X001`, static error, invalid config, ...). |
+| `FLAKY` | A command failed on the first attempt but passed every rerun (`X002`); evidence, not a clean pass. |
+| `UNVERIFIED` | No errors, but an active target requires manual verification (`C006`: mobile/desktop/embedded). |
+
+- Priority: `FLAKY` (only `X002` errors) → `FAIL` → `UNVERIFIED` → `PASS_STATIC_ONLY` → `PASS`.
+- Default agent output is: `qa-gate: <VERDICT> errors=E warnings=W [ran=N]`, then `ran:` (profile.key=exit code, attempts if rerun), `not verified:` (reason), and `details: .qa/run/last-check.txt` when findings exist. `--json` includes `verdict`, `verdictReason`, `ran`, `flaky`.
+- **Conditional `C002`**: only fires when `--run` is used, an active profile has commands expected, and none ran. Docs-only/no-profile changes note `no active profile`; profiles that intentionally have no commands set `"staticOnly": true`. Unmapped projects without profiles are never blocked by `C002`.
+- **Flaky rerun protocol** (`flakes`, opt-in, default `rerun: 0` = no retries): a failing command reruns up to `rerun` (0–3) times and stops at the first failing rerun. Only if the initial run failed and every rerun passed is it classified `X002` / `FLAKY` (warn by default; `severity: "error"` makes `FLAKY` exit non-zero while staying `FLAKY`). Any failing rerun stays `X001` / `FAIL` with the exit-code sequence in the message.
+
+---
+
+### Docs single source (`docs`, opt-in)
+
+Many agents reading the same repo diverge when the repo has prose instead of one checked source. Add a `docs` block to `qa.config.json`; nothing changes until you do.
+
+```json
+"docs": {
+  "notesDir": "docs/notes",
+  "index": "docs/INDEX.md",
+  "maxAgeDays": 180,
+  "maxNodeTokens": 900,
+  "canonical": [
+    { "id": "token.bg-canvas", "source": "apps/web/src/index.css", "key": "--bg-canvas", "docs": ["AGENTS.md", "docs/**/*.md"], "allow": [] }
+  ]
+}
+```
+
+- **Atomic notes** (`docs/notes/*.md`) need `id`, `status`, `owner`, `last_verified`, `verified_by` (test path or `manual`) in frontmatter. `verified_by` links a rule to an executable test; `N006` warns when that test disappears. `docs pack` returns only notes matching the changed files/areas, bounded by `--budget` tokens — agents read that instead of the whole docs tree.
+- **Canonical values**: `source` + `key` owns the literal (`--bg-canvas: #E7EEF8`). Any doc matched by `docs` that copies the same value gets `N002`; a different value gets `N003` (drift, error). Link to the source instead of copying. `allow` is a legacy-doc escape hatch (globs, human-owned).
+- **Index sync**: with `index` set, every note must be linked from `docs/INDEX.md`; dead note links are reported (`N009`).
+- **Conflicts & Q&A**: active notes sharing `topic` are ordered by `last_verified` (`N010` warn — follow the newer); explicit `supersedes`/`superseded_by` links resolve precedence (`N011` warn if the replaced note is still active). Equal freshness or a supersede cycle is `N012` (error). `docs pack` prints a `Decisions (Q&A)` block, `docs qa` prints the full question/answer sheet; stale, superseded and unresolved notes are withheld, and `UNRESOLVED`/`STALE` means stop and ask the human — never pick a note yourself.
+- `check` runs the lint on every invocation (also in `--ci`); `doctor` adds a `docs` row when configured.
+
+```bash
+node .qa/qa.mjs docs lint [--verbose] [--json]    # rules N001–N012
+node .qa/qa.mjs docs pack --area fe --task QA-18c --budget 900
+node .qa/qa.mjs docs pack --files apps/web/src/Header.tsx
+node .qa/qa.mjs docs qa --files apps/web/src/Header.tsx   # Q&A sheet; exit 1 if unresolved
+```
+
+Details and frontmatter example: [docs/single-source.md](./docs/single-source.md).
 
 ---
 
@@ -135,7 +187,7 @@ qa-gate-kit/
 ├── schema/                    # qa.config.schema.json
 ├── templates/                 # Starter config, hooks, CI workflows, CODEOWNERS
 ├── scripts/run-evals.mjs      # Cross-OS eval fixture validator
-└── tests/                     # 86 tests (qa.test.mjs + adapters.test.mjs)
+└── tests/                     # 124 tests (qa + adapters + docs + verdict)
 ```
 
 ---
@@ -148,7 +200,8 @@ qa-gate-kit/
 - **Shell analysis is best-effort:** It handles quotes, `;`, `&&`, `bash -c`, `git -c`, `-n`, `+refspec`, and writes via `python`/`node`/`dd`, but cannot inspect scripts written first and executed later (`python tool.py`)—that is CI's job.
 - **Online dependency checks (`D004`/`D005`):** Cover **npm** and **PyPI** only. Cargo and Go are checked via manifest/lockfile diff heuristics.
 - **Stop hook anti-loop:** Releases with a clear message when `stop_hook_active` / `continuationActive` is true and retries are exhausted or findings are stagnant (or on `USER_CANCELED` / `MAX_INVOCATIONS` / `ERROR` in Antigravity). CI still fails the PR.
-- **Schema `additionalProperties: true`:** Unknown keys in `qa.config.json` emit `C008` warnings rather than hard errors.
+- **Flaky reruns are opt-in:** `flakes.rerun` defaults to `0`. With `rerun > 0`, a command must pass every rerun to be classified `FLAKY` (`X002`); otherwise it stays `FAIL` (`X001`). `FLAKY` is never silently reported as `PASS` in agent output.
+- **Schema `additionalProperties: true`:** Unknown keys in `qa.config.json` emit `C008` warnings rather than hard errors; `doctor` also warns about unknown config fields.
 - **No LLM judge:** All checks are deterministic.
 
 ---

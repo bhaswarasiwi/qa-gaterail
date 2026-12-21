@@ -14,7 +14,7 @@ import { AGENTS_BLOCK, MARK_START, MARK_END } from './adapters/interface.mjs';
 import { claudeCodeAdapter, HOOKS, WORKFLOW, WORKFLOW_V020_HASH, mergeSettings } from './adapters/claude-code.mjs';
 import { IDE_ADAPTERS, detectIdes, resolveIdeSelection, adapterProtectedGlobs } from './adapters/detect.mjs';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 const RUN_DIR = '.qa/run';
 
 /** @deprecated Import from './adapters/interface.mjs' or './adapters/claude-code.mjs'. Removed in 0.4.0. */
@@ -42,18 +42,31 @@ export const RULES = {
   D005: ['warn', 'Dependency published very recently', 'Pin an older, reviewed version.'],
   D006: ['warn', 'Known dependency vulnerability', 'Update the package, or document a time-bound exception with an owner.'],
   D101: ['error', 'Illegal state transition', 'Use an allowed transition from qa.config.json "transitions".'],
+  N001: ['error', 'Canonical source missing or unreadable', 'Fix docs.canonical in qa.config.json (source file + key must resolve to a literal value).'],
+  N002: ['warn', 'Docs duplicate a canonical value', 'Delete the copied value and link to the canonical source file instead.'],
+  N003: ['error', 'Docs value differs from canonical source', 'Replace the stale value with a link to the canonical source; the source of truth wins.'],
+  N004: ['error', 'Note frontmatter invalid', 'Notes need id, status, owner, last_verified (YYYY-MM-DD) and verified_by in frontmatter.'],
+  N005: ['error', 'Duplicate note id', 'Two notes share an id. Keep one; IDs must be unique for stable references.'],
+  N006: ['warn', 'Note verified_by target missing', 'Point verified_by at an existing test file, or set it to manual.'],
+  N007: ['warn', 'Note is stale', 'Re-verify the note and update last_verified.'],
+  N008: ['warn', 'Note exceeds token budget', 'Split the note; one node = one decision.'],
+  N009: ['warn', 'Note index out of sync', 'Link every note from docs.index and remove dead links (run: node .qa/qa.mjs docs lint).'],
+  N010: ['warn', 'Ambiguous notes share a topic', 'Follow the note with the newer last_verified; mark the older one superseded or archived (see docs pack / docs qa).'],
+  N011: ['warn', 'Supersede link inconsistent', 'Point supersedes/superseded_by at a real note and mark the replaced note status: superseded.'],
+  N012: ['error', 'Topic conflict unresolved', 'Equally fresh active notes claim the same topic (or a supersede cycle). Ask the human which note wins; do not guess.'],
   F001: ['error', 'Hardcoded hex color', 'Use a design token instead of a literal color.'],
   F002: ['error', 'Hardcoded rgb/hsl color', 'Use a design token instead of a literal color.'],
   F003: ['warn', 'Inline style', 'Use token-based classes/components instead of inline style.'],
   F004: ['warn', 'Arbitrary px value', 'Use the spacing/type scale from tokens.'],
   B001: ['error', 'Blocked shell command', 'Use a safe alternative, or ask the human to run it.'],
   X001: ['error', 'Command failed', 'Fix the cause shown in the output; full log path is printed.'],
+  X002: ['warn', 'Flaky command (failed once, passed on rerun)', 'Treat as FLAKY, not PASS. Find and fix the root cause, then re-run check --run.'],
   C001: ['error', 'Invalid qa.config.json', 'Human task: fix the config.'],
   C002: ['warn', 'No commands configured or run', 'Add profile commands so `check --run` actually verifies the change.'],
   C003: ['error', 'Inline qa-ignore is not a waiver', 'Use design.allow in qa.config.json (protected) with a reason and owner.'],
   C004: ['warn', 'Context drift', 'Fix qa.config.json or the repo layout so declaration matches observed reality.'],
   C005: ['error', 'Invalid task context', 'Human task: fix .qa/task.json, then re-run the gate.'],
-  C006: ['warn', 'Target manual verification required', 'Run verification in the target environment; do not claim PASS for manual targets.'],
+  C006: ['warn', 'Target manual verification required', 'Run verification in the target environment; the verdict is UNVERIFIED, never claim PASS for manual targets.'],
   C007: ['warn', 'Area has no language adapter', 'Set areas.*.language or profiles.*.adapter to a known adapter.'],
   C008: ['warn', 'Unknown config field', 'Check qa.config.json for typos (e.g. protectd vs protected).'],
   R001: ['error', 'Phase report missing or invalid', 'Generate it with: node .qa/qa.mjs phase report --id <phase>'],
@@ -121,6 +134,8 @@ export const DEFAULT_CONFIG = {
   profiles: {},
   deps: { allow: [], minAgeDays: 14 },
   design: { tokenFiles: [], componentDirs: [], allow: [] },
+  docs: { notesDir: null, index: null, maxAgeDays: 180, maxNodeTokens: 900, canonical: [] },
+  flakes: { rerun: 0, severity: 'warn' },
   context: { targets: {} },
   transitions: {},
   limits: { maxRetries: 3, hookMsgChars: 800, commandTimeoutSec: 300, logLines: 60, maxFindingsShown: 15, network: 'ci-only', contextHeaderMaxChars: 220 },
@@ -132,6 +147,8 @@ export function mergeConfig(user = {}) {
     ...d, ...user,
     deps: { ...d.deps, ...(user.deps ?? {}) },
     design: { ...d.design, ...(user.design ?? {}) },
+    docs: { ...d.docs, ...(user.docs ?? {}) },
+    flakes: { ...d.flakes, ...(user.flakes ?? {}) },
     context: { ...d.context, ...(user.context ?? {}) },
     limits: { ...d.limits, ...(user.limits ?? {}) },
     protected: [...new Set([...d.protected, ...(user.protected ?? [])])],
@@ -176,6 +193,7 @@ export function validateConfig(cfg) {
     for (const g of p.gates ?? []) if (!KNOWN_GATES.includes(g)) errs.push(`profile "${n}": unknown gate "${g}" (known: ${KNOWN_GATES.join(', ')})`);
     if (p.adapter != null && (typeof p.adapter !== 'string' || !p.adapter.trim())) errs.push(`profile "${n}": adapter must be a non-empty string`);
     if (p.ref != null && typeof p.ref !== 'string') errs.push(`profile "${n}": ref must be a string`);
+    if (p.staticOnly != null && typeof p.staticOnly !== 'boolean') errs.push(`profile "${n}": staticOnly must be a boolean`);
   }
   for (const k of ['protected', 'protectedAllow', 'ignore', 'testGlobs', 'secretAllow', 'deps.allow']) {
     const key = k === 'deps.allow' ? cfg.deps?.allow : cfg[k];
@@ -198,6 +216,27 @@ export function validateConfig(cfg) {
     if (a.reason != null && typeof a.reason !== 'string') errs.push(`design.allow[${i}].reason must be a string`);
   }
   if (cfg.deps?.minAgeDays != null && (typeof cfg.deps.minAgeDays !== 'number' || cfg.deps.minAgeDays < 0)) errs.push('deps.minAgeDays must be a non-negative number');
+  if (cfg.docs != null && !isObj(cfg.docs)) errs.push('docs must be an object');
+  else if (cfg.docs) {
+    for (const k of ['notesDir', 'index']) {
+      if (cfg.docs[k] != null && (typeof cfg.docs[k] !== 'string' || !cfg.docs[k].trim())) errs.push(`docs.${k} must be a non-empty string`);
+    }
+    for (const k of ['maxAgeDays', 'maxNodeTokens']) {
+      if (cfg.docs[k] != null && (typeof cfg.docs[k] !== 'number' || !Number.isFinite(cfg.docs[k]) || cfg.docs[k] <= 0)) errs.push(`docs.${k} must be a positive number`);
+    }
+    if (cfg.docs.canonical != null && !Array.isArray(cfg.docs.canonical)) errs.push('docs.canonical must be an array');
+    else for (const [i, c] of (cfg.docs.canonical ?? []).entries()) {
+      if (!isObj(c)) { errs.push(`docs.canonical[${i}] must be an object`); continue; }
+      for (const k of ['id', 'source', 'key']) if (typeof c[k] !== 'string' || !c[k].trim()) errs.push(`docs.canonical[${i}].${k} must be a non-empty string`);
+      if (!isStrArr(c.docs) || c.docs.length === 0) errs.push(`docs.canonical[${i}].docs must be a non-empty string array`);
+      if (c.allow != null && !isStrArr(c.allow)) errs.push(`docs.canonical[${i}].allow must be a string array`);
+    }
+  }
+  if (cfg.flakes != null && !isObj(cfg.flakes)) errs.push('flakes must be an object');
+  else if (cfg.flakes) {
+    if (cfg.flakes.rerun != null && (!Number.isInteger(cfg.flakes.rerun) || cfg.flakes.rerun < 0 || cfg.flakes.rerun > 3)) errs.push('flakes.rerun must be an integer between 0 and 3');
+    if (cfg.flakes.severity != null && !['warn', 'error'].includes(cfg.flakes.severity)) errs.push('flakes.severity must be one of: warn, error');
+  }
   if (!isObj(cfg.limits)) errs.push('limits must be an object');
   if (cfg.limits?.network != null && !['off', 'ci-only', 'always'].includes(cfg.limits.network)) errs.push('limits.network must be one of: off, ci-only, always');
   for (const k of ['hookMsgChars', 'commandTimeoutSec', 'logLines', 'maxFindingsShown', 'contextHeaderMaxChars']) {
@@ -210,15 +249,19 @@ export function validateConfig(cfg) {
 
 export function validateConfigWarnings(user = {}) {
   if (!user || typeof user !== 'object' || Array.isArray(user)) return [];
-  const KNOWN_TOP = new Set(['$schema', 'version', 'base', 'context', 'areas', 'profiles', 'design', 'deps', 'limits', 'protected', 'protectedAllow', 'ignore', 'testGlobs', 'secretAllow', 'transitions']);
+  const KNOWN_TOP = new Set(['$schema', 'version', 'base', 'context', 'areas', 'profiles', 'design', 'docs', 'flakes', 'deps', 'limits', 'protected', 'protectedAllow', 'ignore', 'testGlobs', 'secretAllow', 'transitions']);
   const KNOWN_LIMITS = new Set(['maxRetries', 'hookMsgChars', 'commandTimeoutSec', 'logLines', 'maxFindingsShown', 'contextHeaderMaxChars', 'network']);
+  const KNOWN_FLAKES = new Set(['rerun', 'severity']);
   const KNOWN_DEPS = new Set(['allow', 'minAgeDays']);
   const KNOWN_DESIGN = new Set(['tokenFiles', 'componentDirs', 'allow']);
+  const KNOWN_DOCS = new Set(['notesDir', 'index', 'maxAgeDays', 'maxNodeTokens', 'canonical']);
   const warns = [];
   for (const k of Object.keys(user)) if (!KNOWN_TOP.has(k)) warns.push(`unknown top-level field "${k}"`);
   if (user.limits && typeof user.limits === 'object') for (const k of Object.keys(user.limits)) if (!KNOWN_LIMITS.has(k)) warns.push(`unknown limits field "${k}"`);
   if (user.deps && typeof user.deps === 'object') for (const k of Object.keys(user.deps)) if (!KNOWN_DEPS.has(k)) warns.push(`unknown deps field "${k}"`);
   if (user.design && typeof user.design === 'object') for (const k of Object.keys(user.design)) if (!KNOWN_DESIGN.has(k)) warns.push(`unknown design field "${k}"`);
+  if (user.docs && typeof user.docs === 'object') for (const k of Object.keys(user.docs)) if (!KNOWN_DOCS.has(k)) warns.push(`unknown docs field "${k}"`);
+  if (user.flakes && typeof user.flakes === 'object') for (const k of Object.keys(user.flakes)) if (!KNOWN_FLAKES.has(k)) warns.push(`unknown flakes field "${k}"`);
   return warns;
 }
 
@@ -1182,6 +1225,469 @@ export function gateDesignTokens(files, cfg, ctx) {
   return out;
 }
 
+// ───────────────────────── docs single source: notes + canonical values ─────────────────────────
+const NOTE_STATUS = ['active', 'draft', 'superseded', 'archived'];
+const NOTE_DEFAULT_MAX_AGE_DAYS = 180;
+const NOTE_DEFAULT_MAX_TOKENS = 900;
+const CANON_SEP_RE = /^[\s`*|:=]+/;
+const CANON_VALUE_RE = /^(#[0-9a-fA-F]{8}\b|#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3,4}\b|(?:rgba?|hsla?)\([^)\n]{3,60}\)|\d+(?:\.\d+)?(?:px|rem|em)\b)/;
+
+function walkRepoFiles(cwd, { ignore = [], maxBytes = 512 * 1024 } = {}) {
+  const skipDirs = new Set(['node_modules', '.git', '.qa', 'dist', 'build', 'coverage', '.next', 'out', '.turbo', '.cache', 'vendor']);
+  const out = [];
+  const rec = (rel) => {
+    let ents;
+    try { ents = fs.readdirSync(rel ? path.join(cwd, rel) : cwd, { withFileTypes: true }); } catch { return; }
+    for (const ent of ents) {
+      const child = rel ? `${rel}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) {
+        if (!skipDirs.has(ent.name) && !matchAny(child, ignore) && !matchAny(`${child}/x`, ignore)) rec(child);
+        continue;
+      }
+      if (!ent.isFile() || matchAny(child, ignore)) continue;
+      try { if (fs.statSync(path.join(cwd, child)).size > maxBytes) continue; } catch { continue; }
+      out.push(child);
+    }
+  };
+  rec('');
+  return out;
+}
+
+/** Values assigned to `key` in CSS (`--k: v`) or a markdown table (`| \`--k\` | \`v\` |`).
+ *  Only a value that directly follows the key (separators only) counts, so prose that
+ *  merely mentions the key is ignored. */
+export function canonicalValues(text, key) {
+  const vals = [];
+  if (!text || !key) return vals;
+  const re = new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
+  let m;
+  while ((m = re.exec(text))) {
+    const after = text.slice(m.index + m[0].length);
+    const sep = CANON_SEP_RE.exec(after);
+    if (!sep) continue;
+    const v = CANON_VALUE_RE.exec(after.slice(sep[0].length));
+    if (v) vals.push(v[1]);
+  }
+  return vals;
+}
+
+const asList = (v) => (Array.isArray(v) ? v : typeof v === 'string' && v.trim() ? v.split(',') : []).map((s) => String(s).trim()).filter(Boolean);
+
+/** Read and validate every note under docs.notesDir. Returns findings + parsed notes. */
+export function loadNotes(cwd, cfg, { now = new Date() } = {}) {
+  const docs = cfg.docs ?? {};
+  const notesDir = typeof docs.notesDir === 'string' && docs.notesDir.trim() ? docs.notesDir.trim().replace(/\/+$/, '') : null;
+  const findings = [];
+  const notes = [];
+  if (!notesDir) return { notesDir, notes, findings };
+  const maxAge = Number.isFinite(docs.maxAgeDays) ? docs.maxAgeDays : NOTE_DEFAULT_MAX_AGE_DAYS;
+  const maxTokens = Number.isFinite(docs.maxNodeTokens) ? docs.maxNodeTokens : NOTE_DEFAULT_MAX_TOKENS;
+  const nowMs = (now instanceof Date ? now : new Date(now)).getTime();
+  const seen = new Map();
+  for (const rel of walkRepoFiles(cwd, { ignore: cfg.ignore ?? [] })) {
+    if (!rel.startsWith(notesDir + '/') || !/\.md$/i.test(rel)) continue;
+    const base = rel.slice(notesDir.length + 1);
+    const leaf = base.split('/').pop() ?? base;
+    if (/^readme\.md$/i.test(leaf) || leaf.startsWith('_')) continue;
+    const text = readText(path.join(cwd, rel));
+    if (text == null) continue;
+    const { meta, body } = parseFrontmatter(text);
+    const id = typeof meta.id === 'string' ? meta.id.trim() : '';
+    if (!/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$/.test(id)) { findings.push(finding('N004', rel, 'note needs id like UI-HDR-01', 1)); continue; }
+    if (seen.has(id)) { findings.push(finding('N005', rel, `duplicate note id ${id} (also ${seen.get(id)})`, 1)); continue; }
+    seen.set(id, rel);
+    const status = typeof meta.status === 'string' ? meta.status.trim() : '';
+    if (!NOTE_STATUS.includes(status)) { findings.push(finding('N004', rel, `${id}: status must be one of ${NOTE_STATUS.join('|')}`, 1)); continue; }
+    const owner = typeof meta.owner === 'string' ? meta.owner.trim() : '';
+    if (!owner) { findings.push(finding('N004', rel, `${id}: owner is required`, 1)); continue; }
+    const lastVerified = typeof meta.last_verified === 'string' ? meta.last_verified.trim() : '';
+    const lvMs = /^\d{4}-\d{2}-\d{2}$/.test(lastVerified) ? Date.parse(lastVerified + 'T00:00:00Z') : NaN;
+    if (!Number.isFinite(lvMs)) { findings.push(finding('N004', rel, `${id}: last_verified must be YYYY-MM-DD`, 1)); continue; }
+    const verifiedBy = asList(meta.verified_by);
+    if (!verifiedBy.length) { findings.push(finding('N004', rel, `${id}: verified_by is required (test path or manual)`, 1)); continue; }
+    for (const vb of verifiedBy) {
+      if (vb !== 'manual' && !fs.existsSync(path.join(cwd, vb))) findings.push(finding('N006', rel, `${id}: verified_by "${clip(vb, 60)}" does not exist`, null));
+    }
+    const tokens = estimateTokens(body);
+    if (tokens > maxTokens) findings.push(finding('N008', rel, `${id}: ≈${tokens} tokens exceeds node budget ${maxTokens}`, null));
+    const stale = status === 'active' && Number.isFinite(nowMs) && nowMs - lvMs > maxAge * 86400000;
+    if (stale) findings.push(finding('N007', rel, `${id}: last_verified ${lastVerified} is older than ${maxAge} days`, null));
+    const title = (body.match(/^#\s+(.+)$/m)?.[1] ?? id).trim();
+    notes.push({
+      id, rel, status, owner, last_verified: lastVerified, verified_by: verifiedBy.join(', '),
+      applies_to: asList(meta.applies_to), tags: asList(meta.tags),
+      topic: typeof meta.topic === 'string' ? meta.topic.trim() : '',
+      supersedes: asList(meta.supersedes), superseded_by: asList(meta.superseded_by),
+      stale, title, body: body.trim(), tokens,
+    });
+  }
+  return { notesDir, notes, findings };
+}
+
+/** Resolve note precedence deterministically:
+ *  explicit supersede link > newer last_verified on the same topic.
+ *  Equally fresh active notes on one topic (or supersede cycles) are UNRESOLVED (N012) — never guess.
+ *  Returns findings (N010–N012), decisions for Q&A, and the suppressed-note map. */
+export function analyzeNotes(notes, { maxAgeDays = NOTE_DEFAULT_MAX_AGE_DAYS } = {}) {
+  const findings = [];
+  const byId = new Map(notes.map((n) => [n.id, n]));
+  const live = (n) => !!n && (n.status === 'active' || n.status === 'draft');
+  const replacers = new Map();
+  const addEdge = (oldId, newId) => {
+    if (!replacers.has(oldId)) replacers.set(oldId, new Set());
+    replacers.get(oldId).add(newId);
+  };
+  for (const n of notes) {
+    for (const t of n.supersedes) {
+      if (!byId.has(t)) { findings.push(finding('N011', n.rel, `${n.id}: supersedes unknown note ${t}`, null)); continue; }
+      addEdge(t, n.id);
+    }
+    for (const t of n.superseded_by) {
+      if (!byId.has(t)) { findings.push(finding('N011', n.rel, `${n.id}: superseded_by unknown note ${t}`, null)); continue; }
+      addEdge(n.id, t);
+    }
+  }
+  const cyclic = new Set();
+  const state = new Map();
+  const stack = [];
+  const dfs = (id) => {
+    state.set(id, 1); stack.push(id);
+    for (const next of replacers.get(id) ?? []) {
+      if (state.get(next) === 1) {
+        const i = stack.indexOf(next);
+        for (const x of stack.slice(i)) cyclic.add(x);
+      } else if (!state.get(next)) dfs(next);
+    }
+    stack.pop(); state.set(id, 2);
+  };
+  for (const n of notes) if (!state.get(n.id)) dfs(n.id);
+  const cyclicList = [...cyclic].sort();
+  for (const id of cyclicList) {
+    const n = byId.get(id);
+    if (n) findings.push(finding('N012', n.rel, `${id}: supersede cycle (${cyclicList.join(', ')}) — precedence is undefined; ask the human`, null));
+  }
+  const closure = (id) => {
+    const out = new Set();
+    const q = [...(replacers.get(id) ?? [])];
+    while (q.length) {
+      const x = q.shift();
+      if (out.has(x)) continue;
+      out.add(x);
+      for (const y of replacers.get(x) ?? []) q.push(y);
+    }
+    return out;
+  };
+  const hasLiveReplacer = (id) => [...closure(id)].some((x) => live(byId.get(x)) && !cyclic.has(x));
+
+  const suppressed = new Map();
+  const decisions = [];
+  if (cyclicList.length) {
+    const seen = new Set();
+    for (const id of cyclicList) {
+      if (seen.has(id)) continue;
+      const comp = [];
+      const q = [id]; seen.add(id);
+      while (q.length) {
+        const x = q.shift(); comp.push(x);
+        for (const y of replacers.get(x) ?? []) if (cyclic.has(y) && !seen.has(y)) { seen.add(y); q.push(y); }
+        for (const [o, ns] of replacers) if (ns.has(x) && cyclic.has(o) && !seen.has(o)) { seen.add(o); q.push(o); }
+      }
+      comp.sort();
+      decisions.push({ kind: 'unresolved', topic: 'supersede cycle', candidates: comp, cycle: true });
+    }
+  }
+  for (const n of notes) {
+    if (cyclic.has(n.id)) { suppressed.set(n.id, 'supersede cycle'); continue; }
+    const all = closure(n.id);
+    if (!all.size) continue;
+    const final = [...all].map((id) => byId.get(id)).filter((x) => live(x) && !cyclic.has(x.id) && !hasLiveReplacer(x.id));
+    if (!final.length) continue;
+    final.sort((a, b) => String(b.last_verified).localeCompare(String(a.last_verified)) || a.id.localeCompare(b.id));
+    const topDate = final[0].last_verified;
+    const top = final.filter((x) => x.last_verified === topDate);
+    if (top.length > 1) {
+      suppressed.set(n.id, `multiple active replacements (${top.map((x) => x.id).join(', ')})`);
+      findings.push(finding('N012', n.rel, `${n.id}: replaced by multiple active notes (${top.map((x) => x.id).join(', ')}) — ask the human which one applies`, null));
+      decisions.push({ kind: 'unresolved', topic: `replacement of ${n.id}`, candidates: top.map((x) => x.id), date: topDate });
+      continue;
+    }
+    const follow = top[0];
+    suppressed.set(n.id, `superseded by ${follow.id}`);
+    if (live(n)) findings.push(finding('N011', n.rel, `${n.id} is still ${n.status} but superseded by ${follow.id}; mark it superseded`, null));
+    decisions.push({ kind: 'superseded', old: n.id, follow: follow.id, staleFollow: !!follow.stale });
+  }
+
+  const groups = new Map();
+  for (const n of notes) {
+    if (!live(n) || suppressed.has(n.id) || !n.topic) continue;
+    const key = n.topic.toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(n);
+  }
+  for (const [, list] of groups) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => String(b.last_verified).localeCompare(String(a.last_verified)) || a.id.localeCompare(b.id));
+    const topic = list[0].topic;
+    const maxDate = list[0].last_verified;
+    const winners = list.filter((n) => n.last_verified === maxDate);
+    if (winners.length === 1) {
+      const w = winners[0];
+      const losers = list.slice(1);
+      for (const l of losers) {
+        suppressed.set(l.id, `older note on topic ${topic} (follow ${w.id})`);
+        findings.push(finding('N010', l.rel, `${l.id}: ambiguous topic "${topic}" — follow ${w.id} (last_verified ${w.last_verified} > ${l.last_verified}); retire ${l.id}`, null));
+      }
+      decisions.push({ kind: 'freshness', topic, follow: w.id, ignore: losers.map((l) => l.id), date: w.last_verified, staleFollow: !!w.stale });
+    } else {
+      for (const n of list) suppressed.set(n.id, `unresolved topic ${topic}`);
+      for (const w of winners) findings.push(finding('N012', w.rel, `${w.id}: unresolved topic "${topic}" — ${winners.map((x) => x.id).join(' and ')} are equally fresh (${maxDate}); ask the human, do not guess`, null));
+      decisions.push({
+        kind: 'unresolved', topic, candidates: winners.map((x) => x.id), date: maxDate,
+        older: list.filter((n) => !winners.includes(n)).map((n) => `${n.id}@${n.last_verified}`),
+      });
+    }
+  }
+
+  for (const n of notes) {
+    if (!n.stale) continue;
+    const already = suppressed.get(n.id);
+    if (already && already !== 'stale') continue;
+    suppressed.set(n.id, 'stale');
+    decisions.push({ kind: 'stale', id: n.id, last_verified: n.last_verified, verified_by: n.verified_by, maxAgeDays });
+  }
+  return { findings, decisions, suppressed, cyclic: cyclicList };
+}
+
+/** Deterministic single-source lint: note integrity, conflict resolution, index sync, canonical values. */
+export function lintDocs(cwd, cfg, { now = new Date() } = {}) {
+  const docs = cfg.docs ?? {};
+  const canonical = Array.isArray(docs.canonical) ? docs.canonical : [];
+  const { notesDir, notes, findings } = loadNotes(cwd, cfg, { now });
+  if (!notesDir && canonical.length === 0) return findings;
+  if (notes.length) {
+    const maxAgeDays = Number.isFinite(docs.maxAgeDays) ? docs.maxAgeDays : NOTE_DEFAULT_MAX_AGE_DAYS;
+    findings.push(...analyzeNotes(notes, { maxAgeDays }).findings);
+  }
+
+  if (notesDir && typeof docs.index === 'string' && docs.index.trim()) {
+    const idxRel = docs.index.trim();
+    const idxText = readText(path.join(cwd, idxRel));
+    if (idxText == null) findings.push(finding('N009', idxRel, 'docs.index is configured but the file does not exist', null));
+    else {
+      const linked = new Set();
+      for (const m of idxText.matchAll(/\]\(([^)\s]+)\)/g)) {
+        const target = m[1].split('#')[0].trim();
+        if (!target || /^[a-z]+:/i.test(target) || target.startsWith('/')) continue;
+        linked.add(toPosix(path.relative(cwd, path.resolve(cwd, path.dirname(idxRel), target))));
+      }
+      for (const n of notes) if (!linked.has(n.rel)) findings.push(finding('N009', n.rel, `note ${n.id} is not linked from ${idxRel}`, null));
+      for (const rel of linked) {
+        if (rel.startsWith(notesDir + '/') && /\.md$/i.test(rel) && !notes.some((n) => n.rel === rel) && !fs.existsSync(path.join(cwd, rel))) {
+          findings.push(finding('N009', idxRel, `dead note link: ${rel}`, null));
+        }
+      }
+    }
+  }
+
+  if (canonical.length) {
+    const files = walkRepoFiles(cwd, { ignore: cfg.ignore ?? [] });
+    for (const [i, c] of canonical.entries()) {
+      if (!c || typeof c.source !== 'string' || typeof c.key !== 'string' || !c.key) continue;
+      const label = typeof c.id === 'string' && c.id ? c.id : `canonical[${i}]`;
+      const src = readText(path.join(cwd, c.source));
+      if (src == null) { findings.push(finding('N001', c.source, `${label}: canonical source file not found`, null)); continue; }
+      const allowed = [...new Set(canonicalValues(src, c.key))];
+      if (!allowed.length) { findings.push(finding('N001', c.source, `${label}: key "${clip(c.key, 40)}" has no literal value in source`, null)); continue; }
+      const allow = Array.isArray(c.allow) ? c.allow : [];
+      const globs = Array.isArray(c.docs) ? c.docs : [];
+      const seen = new Set();
+      for (const rel of files) {
+        if (rel === c.source || !matchAny(rel, globs) || matchAny(rel, allow)) continue;
+        const text = readText(path.join(cwd, rel));
+        if (text == null) continue;
+        for (const v of canonicalValues(text, c.key)) {
+          const k = `${rel}|${v}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          if (allowed.includes(v)) findings.push(finding('N002', rel, `${label}: duplicates canonical value ${v}; link to ${c.source} instead`, null));
+          else findings.push(finding('N003', rel, `${label}: ${v} differs from ${c.source} (${allowed.slice(0, 3).join(' / ')})`, null));
+        }
+      }
+    }
+  }
+  return findings;
+}
+
+const noteIsLive = (n) => n.status === 'active' || n.status === 'draft';
+
+function scoreNotes(notes, { files, areas, task }) {
+  const out = [];
+  for (const n of notes) {
+    if (!noteIsLive(n)) continue;
+    let score = 0;
+    if (files.length && n.applies_to.length && files.some((f) => matchAny(f, n.applies_to))) score += 3;
+    if (areas.length && n.tags.some((t) => areas.includes(t))) score += 2;
+    if (task && n.tags.includes(task)) score += 4;
+    if (!files.length && !areas.length && !task) score = 1;
+    if (score > 0) out.push({ n, score });
+  }
+  return out;
+}
+
+const sortScored = (a, b) => b.score - a.score || String(b.n.last_verified).localeCompare(String(a.n.last_verified)) || a.n.id.localeCompare(b.n.id);
+
+function noteSummary(n) {
+  const t = n.body.replace(/^#\s+[^\n]*\n?/, '').trim();
+  const para = t.split(/\n\s*\n/).map((s) => s.trim()).find(Boolean) ?? '';
+  return clip(para.replace(/\s+/g, ' '), 240);
+}
+
+function decisionLine(d) {
+  if (d.kind === 'unresolved') {
+    const why = d.cycle ? 'form a supersede cycle' : d.date ? `are equally fresh (${d.date})` : 'are equally valid replacements';
+    return `- Q: Which note should be followed for topic \`${d.topic}\`? A: UNRESOLVED — ${d.candidates.join(', ')} ${why}. Ask the human; do not guess.`;
+  }
+  if (d.kind === 'freshness') {
+    const stale = d.staleFollow ? `, but ${d.follow} is STALE — re-verify before relying on it` : '';
+    return `- Q: Which rule governs topic \`${d.topic}\`: ${d.follow} or ${d.ignore.join(', ')}? A: Follow ${d.follow} (last_verified ${d.date}${stale}); ${d.ignore.join(', ')} ${d.ignore.length === 1 ? 'is' : 'are'} older — do not follow.`;
+  }
+  if (d.kind === 'superseded') {
+    return `- Q: Is ${d.old} still current? A: No — follow ${d.follow} (supersedes ${d.old})${d.staleFollow ? ', but it is STALE — re-verify before relying on it' : ''}.`;
+  }
+  if (d.kind === 'stale') {
+    return `- Q: Is ${d.id} still valid? A: STALE — last_verified ${d.last_verified} is older than ${d.maxAgeDays} days; re-verify via ${d.verified_by} before relying on it.`;
+  }
+  return '';
+}
+
+function answerLine(a) {
+  return `- Q: What is the rule for \`${a.topic}\`? (${a.id}; status=${a.status}; last_verified=${a.last_verified}; verified_by=${a.verified_by})\n  A: ${a.answer}`;
+}
+
+function decisionRelevant(d, ids) {
+  if (d.kind === 'unresolved') return true;
+  if (d.kind === 'freshness') return ids.has(d.follow) || d.ignore.some((id) => ids.has(id));
+  if (d.kind === 'superseded') return ids.has(d.old) || ids.has(d.follow);
+  if (d.kind === 'stale') return ids.has(d.id);
+  return false;
+}
+
+/** Bounded, task-relevant slice of the notes: the only docs an agent should load. */
+export function buildDocsPack(cwd, cfg, { files = [], area = null, task = null, budgetTokens = 1200, now = new Date() } = {}) {
+  const docs = cfg.docs ?? {};
+  const budget = Number.isFinite(budgetTokens) && budgetTokens > 0 ? budgetTokens : 1200;
+  const maxAgeDays = Number.isFinite(docs.maxAgeDays) ? docs.maxAgeDays : NOTE_DEFAULT_MAX_AGE_DAYS;
+  const { notesDir, notes } = loadNotes(cwd, cfg, { now });
+  if (!notesDir) return { configured: false, notes: [], commands: [], decisions: [], omitted: 0, skipped: 0, tokens: 0, budgetTokens: budget, areas: [], profiles: [] };
+  const analysis = analyzeNotes(notes, { maxAgeDays });
+  const routed = route(files, cfg);
+  const areas = area ? [area] : routed.areas;
+  const profiles = area ? (cfg.areas?.[area]?.profile ? [cfg.areas[area].profile] : []) : routed.profiles;
+  const scoredAll = scoreNotes(notes, { files, areas, task });
+  const relevantIds = new Set(scoredAll.map((x) => x.n.id));
+  const decisions = analysis.decisions.filter((d) => decisionRelevant(d, relevantIds));
+  const scored = scoredAll.filter(({ n }) => !analysis.suppressed.has(n.id)).sort(sortScored);
+  const commands = [];
+  const seenCmd = new Set();
+  for (const p of profiles) {
+    for (const [key, cmd] of Object.entries(cfg.profiles?.[p]?.commands ?? {})) {
+      if (!cmd || !cmd.trim() || cmd.trim() === '...' || seenCmd.has(cmd)) continue;
+      seenCmd.add(cmd);
+      commands.push({ profile: p, key, cmd });
+    }
+  }
+  let used = estimateTokens([commands.map((c) => `${c.profile}.${c.key}: ${c.cmd}`).join('\n'), decisions.map(decisionLine).join('\n')].join('\n'));
+  const picked = [];
+  let omitted = 0;
+  for (const { n } of scored) {
+    if (used + n.tokens > budget) { omitted++; continue; }
+    picked.push(n);
+    used += n.tokens;
+  }
+  return {
+    configured: true, notes: picked, commands, decisions, omitted,
+    skipped: scoredAll.length - scored.length, tokens: used, budgetTokens: budget, areas, profiles,
+  };
+}
+
+export function formatDocsPack(pack) {
+  if (!pack.configured) return 'qa-gate docs: set docs.notesDir in qa.config.json first.';
+  const lines = [`# qa-gate context pack — area=${pack.areas.join(',') || '-'} (${pack.notes.length} note${pack.notes.length === 1 ? '' : 's'}, ≈${pack.tokens}/${pack.budgetTokens} tokens)`];
+  if (pack.commands.length) {
+    lines.push('', '## Verify');
+    for (const c of pack.commands) lines.push(`- ${c.profile}.${c.key}: ${c.cmd}`);
+  }
+  if (pack.decisions?.length) {
+    lines.push('', '## Decisions (Q&A)');
+    for (const d of pack.decisions) lines.push(decisionLine(d));
+  }
+  if (!pack.notes.length) lines.push('', 'No authoritative note matches this change. Ask the human before relying on any stale or conflicting note.');
+  for (const n of pack.notes) {
+    const text = n.body.replace(/^#\s+[^\n]*\n?/, '').trim();
+    lines.push('', `## ${n.id} — ${n.title}`, `owner=${n.owner} status=${n.status} last_verified=${n.last_verified} verified_by=${n.verified_by}`, '', text);
+  }
+  if (pack.skipped) lines.push('', `… ${pack.skipped} note(s) withheld (stale, superseded or unresolved); see Decisions (Q&A).`);
+  if (pack.omitted) lines.push('', `… ${pack.omitted} note(s) omitted by token budget; narrow with --area/--files or raise --budget.`);
+  return lines.join('\n');
+}
+
+/** Q&A decision sheet: "which note should I follow?" plus one question per current rule.
+ *  Unresolved conflicts always appear under "ask the human"; the CLI exits 1 on them. */
+export function buildDocsQa(cwd, cfg, { files = [], area = null, task = null, budgetTokens = 1200, now = new Date() } = {}) {
+  const docs = cfg.docs ?? {};
+  const budget = Number.isFinite(budgetTokens) && budgetTokens > 0 ? budgetTokens : 1200;
+  const maxAgeDays = Number.isFinite(docs.maxAgeDays) ? docs.maxAgeDays : NOTE_DEFAULT_MAX_AGE_DAYS;
+  const { notesDir, notes } = loadNotes(cwd, cfg, { now });
+  if (!notesDir) return { configured: false, decisions: [], answers: [], omitted: 0, tokens: 0, budgetTokens: budget, areas: [], profiles: [], unresolved: false };
+  const analysis = analyzeNotes(notes, { maxAgeDays });
+  const routed = route(files, cfg);
+  const areas = area ? [area] : routed.areas;
+  const profiles = area ? (cfg.areas?.[area]?.profile ? [cfg.areas[area].profile] : []) : routed.profiles;
+  const scoredAll = scoreNotes(notes, { files, areas, task });
+  const relevantIds = new Set(scoredAll.map((x) => x.n.id));
+  const rank = { unresolved: 0, freshness: 1, superseded: 2, stale: 3 };
+  const decisions = analysis.decisions.filter((d) => decisionRelevant(d, relevantIds)).sort((a, b) => rank[a.kind] - rank[b.kind]);
+  const answers = [];
+  let used = estimateTokens(decisions.map(decisionLine).join('\n'));
+  let omitted = 0;
+  const effective = scoredAll.filter(({ n }) => !analysis.suppressed.has(n.id)).sort(sortScored);
+  for (const { n } of effective) {
+    const a = { id: n.id, topic: n.topic || n.title, status: n.status, owner: n.owner, last_verified: n.last_verified, verified_by: n.verified_by, answer: noteSummary(n) };
+    const tok = estimateTokens(answerLine(a));
+    if (used + tok > budget) { omitted++; continue; }
+    answers.push(a);
+    used += tok;
+  }
+  return {
+    configured: true, decisions, answers, omitted, tokens: used, budgetTokens: budget, areas, profiles,
+    unresolved: decisions.some((d) => d.kind === 'unresolved'),
+  };
+}
+
+export function formatDocsQa(qaRes) {
+  if (!qaRes.configured) return 'qa-gate docs: set docs.notesDir in qa.config.json first.';
+  const sections = [
+    ['Must ask the human — do not guess', (d) => d.kind === 'unresolved'],
+    ['Which note to follow', (d) => d.kind === 'freshness' || d.kind === 'superseded'],
+    ['Stale — do not rely without re-verification', (d) => d.kind === 'stale'],
+  ];
+  const count = qaRes.decisions.length + qaRes.answers.length;
+  const lines = [`# qa-gate Q&A — area=${qaRes.areas.join(',') || '-'} (${count} question${count === 1 ? '' : 's'}, ≈${qaRes.tokens}/${qaRes.budgetTokens} tokens)`];
+  for (const [title, pred] of sections) {
+    const ds = qaRes.decisions.filter(pred);
+    if (!ds.length) continue;
+    lines.push('', `## ${title}`);
+    for (const d of ds) lines.push(decisionLine(d));
+  }
+  if (qaRes.answers.length) {
+    lines.push('', '## Answers — current rules');
+    for (const a of qaRes.answers) lines.push(answerLine(a));
+  }
+  if (!qaRes.decisions.length && !qaRes.answers.length) lines.push('', 'No active note matches this change.');
+  if (qaRes.omitted) lines.push('', `… ${qaRes.omitted} answer(s) omitted by token budget; narrow with --area/--files or raise --budget.`);
+  return lines.join('\n');
+}
+
 // ───────────────────────── domain: state machines ─────────────────────────
 export function checkTransition(cfg, machine, from, to) {
   const m = cfg.transitions?.[machine];
@@ -1262,6 +1768,19 @@ export async function runCheck(opts) {
   const contextIssues = resolved.issues;
   const contextBlocked = contextIssues.some((i) => i.code === 'C005');
   for (const i of contextIssues) findings.push(finding(i.code, i.path ?? null, i.msg, null, ctx));
+  // Manual targets cannot be verified by the engine: disclose as C006 and return UNVERIFIED.
+  const manualTargets = [];
+  for (const a of context.areas) {
+    if (!a.active || !a.target) continue;
+    const t = context.targets.find((x) => x.id === a.target);
+    if (!t) continue;
+    const verification = t.verification ?? TARGET_ADAPTERS[t.kind]?.verification ?? 'local';
+    if (verification === 'manual' && !manualTargets.includes(t.id)) manualTargets.push(t.id);
+  }
+  for (const tid of manualTargets) {
+    const t = context.targets.find((x) => x.id === tid);
+    findings.push(finding('C006', 'qa.config.json', `target "${tid}" (${t.kind}) requires manual verification; engine verdict cannot be PASS`, null, ctx));
+  }
 
   const runGate = async (name, fn) => {
     try {
@@ -1276,6 +1795,7 @@ export async function runCheck(opts) {
   findings.push(...await runGate('scope', () => timed('scope', () => gateScope(files, cfg, ctx, scope, routed))));
   findings.push(...await runGate('test-integrity', () => timed('test-integrity', () => gateTestIntegrity(files, cfg, ctx))));
   findings.push(...await runGate('waivers', () => timed('waivers', () => gateWaivers(files, cfg, ctx))));
+  findings.push(...await runGate('docs', () => timed('docs', () => lintDocs(cwd, cfg, { now: now() }))));
   findings.push(...await runGate('secrets', () => timed('secrets', () => gateSecrets(files, cfg, ctx))));
   const deps = await runGate('deps', () => timed('deps', () => gateDeps(files, cfg, ctx, readers)));
   findings.push(...deps.findings);
@@ -1301,51 +1821,118 @@ export async function runCheck(opts) {
 
   const notes = [];
   const ran = [];
+  const flaky = [];
   const seenCmds = new Set();
+  const flakesCfg = { rerun: 0, severity: 'warn', ...(cfg.flakes ?? {}) };
+  const activeProfiles = routed.profiles;
+  const allStaticOnly = activeProfiles.length > 0 && activeProfiles.every((p) => cfg.profiles[p]?.staticOnly === true);
   if (run) {
     if (contextBlocked) notes.push('commands skipped: task context invalid (C005)');
     else if (!all && findings.some((f) => f.sev === 'error')) notes.push('commands skipped: fix static errors first');
     else {
-      outer: for (const prof of routed.profiles) {
+      outer: for (const prof of activeProfiles) {
         for (const [key, cmd] of Object.entries(cfg.profiles[prof]?.commands ?? {})) {
           if (!cmd || !cmd.trim() || cmd.trim() === '...') continue;
           if (seenCmds.has(cmd)) { notes.push(`deduped command: ${cmd}`); continue; }
           seenCmds.add(cmd);
           const s = performance.now();
           const r = runner(cmd, { cwd, timeoutSec: commandTimeout(cfg) });
-          ran.push({ profile: prof, key, code: r.code, ms: Math.round(performance.now() - s) });
-          if (r.code !== 0) {
-            const log = writeLog(cwd, `${prof}.${key}`, r.output);
-            findings.push(finding('X001', null, `${prof}.${key} exit ${r.code}\n${digest(r.output, cfg.limits.logLines)}\nfull log: ${log}`, null, ctx));
-            if (!all) break outer;
+          const firstCode = r.code;
+          const codes = [r.code];
+          let flakyPass = false;
+          if (r.code !== 0 && flakesCfg.rerun > 0) {
+            // Diagnostic reruns only: every rerun must pass to classify FLAKY.
+            // Any rerun failure keeps the original failure (X001). rerun=0 is the default.
+            let consistent = true;
+            for (let i = 0; i < flakesCfg.rerun; i++) {
+              const rr = runner(cmd, { cwd, timeoutSec: commandTimeout(cfg) });
+              codes.push(rr.code);
+              if (rr.code !== 0) { consistent = false; break; }
+            }
+            flakyPass = consistent && codes.length === 1 + flakesCfg.rerun;
           }
+          const ms = Math.round(performance.now() - s);
+          if (r.code !== 0 && !flakyPass) {
+            ran.push({ profile: prof, key, code: r.code, ms, ...(codes.length > 1 ? { attempts: codes.length } : {}) });
+            const log = writeLog(cwd, `${prof}.${key}`, r.output);
+            const rerunNote = codes.length > 1 ? ` after ${codes.length} attempts (exit codes: ${codes.join(' -> ')})` : '';
+            findings.push(finding('X001', null, `${prof}.${key} exit ${r.code}${rerunNote}\n${digest(r.output, cfg.limits.logLines)}\nfull log: ${log}`, null, ctx));
+            if (!all) break outer;
+            continue;
+          }
+          if (flakyPass) {
+            const log = writeLog(cwd, `${prof}.${key}`, r.output);
+            ran.push({ profile: prof, key, code: 0, ms, attempts: codes.length, flaky: true });
+            flaky.push({ profile: prof, key, command: cmd, attempts: codes.length, codes: [...codes], log });
+            const f = finding('X002', null, `${prof}.${key} failed (exit ${firstCode}) then passed ${codes.length - 1}/${codes.length - 1} reruns (exit codes: ${codes.join(' -> ')})\nfirst failure log: ${log}`, null, ctx);
+            if (flakesCfg.severity === 'error') f.sev = 'error';
+            findings.push(f);
+            continue;
+          }
+          ran.push({ profile: prof, key, code: r.code, ms });
         }
       }
     }
-    if (!contextBlocked && ran.length === 0 && files.length > 0 && !findings.some((f) => f.sev === 'error')) {
-      findings.push(finding('C002', null, 'no commands configured or run for this change', null, ctx));
+    if (!contextBlocked && files.length > 0 && ran.length === 0 && !findings.some((f) => f.sev === 'error')) {
+      // C002 only when an active profile is expected to provide commands. Docs-only
+      // changes and explicitly staticOnly profiles are static gates only (never CI failure).
+      if (activeProfiles.length === 0) {
+        notes.push('commands skipped: no active profile for this change (static gates only)');
+      } else if (allStaticOnly) {
+        notes.push(`commands skipped: profile staticOnly (${activeProfiles.join(', ')})`);
+      } else {
+        findings.push(finding('C002', null, 'no commands configured or run for this change', null, ctx));
+      }
     }
   }
 
   const errors = findings.filter((f) => f.sev === 'error').length;
   const warnings = findings.length - errors;
+  const hasFlaky = findings.some((f) => f.code === 'X002');
+  const hardErrors = findings.some((f) => f.sev === 'error' && f.code !== 'X002');
+  const verdict = hasFlaky && !hardErrors
+    ? 'FLAKY'
+    : errors > 0
+      ? 'FAIL'
+      : manualTargets.length > 0
+        ? 'UNVERIFIED'
+        : ran.length === 0
+          ? 'PASS_STATIC_ONLY'
+          : 'PASS';
+  const verdictReason = verdict === 'FLAKY'
+    ? `passed only on rerun: ${flaky.map((f) => `${f.profile}.${f.key} (${f.codes.join(' -> ')})`).join(', ')}${manualTargets.length > 0 ? `; manual verification required: ${manualTargets.join(', ')}` : ''}`
+    : verdict === 'UNVERIFIED'
+      ? `manual verification required: ${manualTargets.join(', ')}`
+      : verdict === 'PASS_STATIC_ONLY'
+        ? (run ? (findings.some((f) => f.code === 'C002') ? 'no commands configured or ran for this change' : 'no commands ran for this change') : '--run not used')
+        : null;
   const contextHeaderLine = contextHeader(context, { maxChars: cfg.limits.contextHeaderMaxChars });
   const contextHash = contextFingerprint(context);
   const res = {
-    findings, errors, warnings, areas: routed.areas, profiles: routed.profiles, unmapped: routed.unmapped,
-    files: files.length, ran, notes, timings, diffHash, mode, configSource: loaded.source,
+    verdict, verdictReason, findings, errors, warnings, areas: routed.areas, profiles: routed.profiles, unmapped: routed.unmapped,
+    files: files.length, ran, flaky, notes, timings, diffHash, mode, configSource: loaded.source,
     context: { ...context, issues: contextIssues }, contextHeader: contextHeaderLine, contextHash,
   };
   appendLedger(cwd, {
-    ts: now(), kind: 'check', mode, decision: errors ? 'fail' : 'pass', errors, warnings,
+    ts: now(), kind: 'check', mode, decision: errors ? 'fail' : 'pass', verdict, errors, warnings,
     codes: [...new Set(findings.map((f) => f.code))], areas: routed.areas, inputHash: diffHash,
     contextHash, context: { header: contextHeaderLine, task: context.task, areas: context.areas.map((a) => ({ id: a.id, language: a.language, profile: a.profile, target: a.target })) },
-    timings, ran,
+    timings, ran, ...(flaky.length ? { flaky } : {}),
   });
   return res;
 }
 
-export const summaryLine = (r) => `qa-gate: ${r.errors ? 'FAIL' : 'PASS'} errors=${r.errors} warnings=${r.warnings} areas=${r.areas.join(',') || '-'} files=${r.files}`;
+const VERDICT = (r) => r.verdict ?? (r.errors ? 'FAIL' : 'PASS');
+const NOT_VERIFIED = new Set(['PASS_STATIC_ONLY', 'UNVERIFIED', 'FLAKY']);
+const ranSummary = (ran = []) => {
+  const shown = ran.slice(0, 8).map((x) => `${x.profile}.${x.key}=${x.code}${x.flaky ? `(flaky, ${x.attempts} attempts)` : x.attempts > 1 ? `(${x.attempts} attempts)` : ''}`);
+  return shown.join(' ') + (ran.length > shown.length ? ` +${ran.length - shown.length} more` : '');
+};
+
+export const summaryLine = (r) => {
+  const ran = r.ran?.length ? ` ran=${r.ran.length}` : '';
+  return `qa-gate: ${VERDICT(r)} errors=${r.errors} warnings=${r.warnings}${ran} areas=${r.areas.join(',') || '-'} files=${r.files}`;
+};
 
 function groupFindings(findings) {
   const map = new Map();
@@ -1378,6 +1965,9 @@ export function formatReport(res, cfg) {
   for (const c of codes) lines.push(`fix ${c}: ${RULES[c][2]}`);
   for (const p of res.profiles ?? []) if (cfg.profiles[p]?.ref && res.errors + res.warnings > 0) lines.push(`standards: ${cfg.profiles[p].ref}`);
   lines.push(...(res.notes ?? []));
+  if (res.ran?.length) lines.push(`ran: ${ranSummary(res.ran)}`);
+  const verdict = VERDICT(res);
+  if (NOT_VERIFIED.has(verdict)) lines.push(`not verified: ${res.verdictReason ?? verdict}`);
   lines.push(summaryLine(res));
   return lines.join('\n');
 }
@@ -1435,9 +2025,13 @@ export function resolveFormat(opts = {}) {
 export function formatCheck(res, cfg, { format = 'agent' } = {}) {
   if (format === 'json') return JSON.stringify(res, null, 2);
   if (format === 'verbose') return formatReport(res, cfg);
-  if (res.errors > 0) return `qa-gate: FAIL errors=${res.errors} warnings=${res.warnings}\ndetails: ${lastCheckRelPath()}`;
-  if (res.warnings > 0) return `qa-gate: PASS (${res.warnings} warnings; details: ${lastCheckRelPath()})`;
-  return 'qa-gate: PASS';
+  const verdict = VERDICT(res);
+  const ran = res.ran ?? [];
+  const lines = [`qa-gate: ${verdict} errors=${res.errors} warnings=${res.warnings}${ran.length ? ` ran=${ran.length}` : ''}`];
+  if (ran.length) lines.push(`ran: ${ranSummary(ran)}`);
+  if (NOT_VERIFIED.has(verdict)) lines.push(`not verified: ${res.verdictReason ?? verdict}`);
+  if (res.errors > 0 || res.warnings > 0 || (res.flaky?.length ?? 0) > 0) lines.push(`details: ${lastCheckRelPath()}`);
+  return lines.join('\n');
 }
 
 export function formatDoctor(rows, { format = 'agent' } = {}) {
@@ -1737,7 +2331,24 @@ export function parseFrontmatter(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
   if (!m) return { meta: {}, body: text };
   const meta = {};
-  for (const l of m[1].split('\n')) { const k = /^([A-Za-z_-]+):\s*(.*)$/.exec(l); if (k) meta[k[1]] = k[2].trim(); }
+  let lastKey = null;
+  for (const raw of m[1].split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    const item = /^\s*-\s+(.+)$/.exec(line);
+    if (item && lastKey) {
+      if (!Array.isArray(meta[lastKey])) meta[lastKey] = [];
+      meta[lastKey].push(item[1].trim());
+      continue;
+    }
+    const k = /^([A-Za-z_-]+):\s*(.*)$/.exec(line);
+    if (!k) continue;
+    const [, key, val] = k;
+    lastKey = key;
+    const v = val.trim();
+    meta[key] = v.startsWith('[') && v.endsWith(']')
+      ? v.slice(1, -1).split(',').map((s) => s.trim()).filter(Boolean)
+      : v;
+  }
   return { meta, body: m[2] };
 }
 
@@ -1808,6 +2419,14 @@ export function doctor(cwd) {
   else add('ok', 'version', `v${verInfo.kitVersion}`);
   const hasCfg = fs.existsSync(path.join(cwd, 'qa.config.json'));
   add(hasCfg && !errors.length ? 'ok' : 'FAIL', 'config', hasCfg ? (errors.join('; ') || 'qa.config.json valid') : 'qa.config.json missing (run init)');
+  if (loaded.warnings?.length) add('warn', 'config.fields', loaded.warnings.join('; '));
+  if (loaded.cfg.flakes?.rerun > 0) add('info', 'flakes', `rerun failing commands up to ${loaded.cfg.flakes.rerun}x; severity ${loaded.cfg.flakes.severity}`);
+  if (loaded.cfg.docs?.notesDir || (loaded.cfg.docs?.canonical ?? []).length) {
+    const df = lintDocs(cwd, loaded.cfg);
+    const de = df.filter((f) => f.sev === 'error').length;
+    const dw = df.length - de;
+    add(de ? 'FAIL' : dw ? 'warn' : 'ok', 'docs', de || dw ? `${de} errors, ${dw} warnings (node .qa/qa.mjs docs lint)` : 'single source ok');
+  }
 
   // Capabilities are observed, never inferred from config alone. A missing tool
   // is a warning: it only becomes fatal when a command that needs it runs.
@@ -1900,8 +2519,17 @@ export function doctor(cwd) {
   const co = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'].map((p) => readText(path.join(cwd, p))).find((t) => t != null) ?? '';
   add(co.includes('qa.config.json') && co.includes('.qa/') ? 'ok' : 'warn', 'codeowners', 'CODEOWNERS should cover qa.config.json, .qa/, .claude/, .github/workflows/');
   let wf = false;
-  try { wf = fs.readdirSync(path.join(cwd, '.github/workflows')).some((f) => /qa\.mjs/.test(readText(path.join(cwd, '.github/workflows', f)) ?? '') && /check --ci/.test(readText(path.join(cwd, '.github/workflows', f)) ?? '')); } catch { /* none */ }
+  let wfText = '';
+  try {
+    for (const f of fs.readdirSync(path.join(cwd, '.github/workflows'))) {
+      const t = readText(path.join(cwd, '.github/workflows', f)) ?? '';
+      if (/qa\.mjs/.test(t) && /check --ci/.test(t)) { wf = true; wfText += t + '\n'; }
+    }
+  } catch { /* none */ }
   add(wf ? 'ok' : 'warn', 'ci', 'CI workflow running `qa.mjs check --ci`');
+  if (wf && /--run/.test(wfText) && /TODO\(human\)[^\n]*install/i.test(wfText)) {
+    add('warn', 'ci.deps', 'CI workflow runs check --run but dependency install is still a TODO(human) placeholder; commands will fail until replaced (npm ci / pip install ...)');
+  }
   add('info', 'branch-protection', 'Cannot verify offline: require the qa-gate check and CODEOWNERS review on the default branch.');
   return out;
 }
@@ -2100,24 +2728,40 @@ export function cmdUpdate(cwd, argv = []) {
     console.log(`qa-gate: already up to date (v${VERSION})`);
     return 0;
   }
+  // Update safety: validate the existing policy against the NEW engine's defaults.
+  // New features are opt-in, so an old config must keep working unchanged.
+  const loaded = loadConfig(cwd);
+  const cfgNotes = [];
+  if (loaded.errors.length) cfgNotes.push(`warn: existing qa.config.json has validation errors: ${loaded.errors.join('; ')}`);
+  if (loaded.warnings.length) cfgNotes.push(`note: existing qa.config.json has warnings: ${loaded.warnings.join('; ')}`);
   if (flags['dry-run']) {
     console.log(`qa-gate update dry-run (from v${installed.kitVersion} -> v${VERSION}):`);
     for (const d of diff) console.log(`  ${d.status} ${d.path}`);
     if (!diff.length) console.log('  (no file changes)');
+    console.log('  preserved (human-owned): qa.config.json, .qa/scope.json, .qa/task.json');
+    console.log('  opt-in defaults stay off: docs (unless configured), flakes.rerun=0; C002 only for active profiles');
+    for (const n of cfgNotes) console.log(n);
     return 0;
   }
   const ts = checkTimestamp();
   const backupRel = `${RUN_DIR}/backup-${ts}`;
-  const toBackup = ['.qa/qa.mjs', '.qa/.version', '.qa/adapters', 'AGENTS.md', ...adapters.map((a) => a.skillDir).filter(Boolean)];
+  const toBackup = [
+    '.qa/qa.mjs', '.qa/.version', '.qa/adapters', 'qa.config.json', 'AGENTS.md', 'CLAUDE.md',
+    '.claude/settings.json', '.opencode/plugin/qa-gate.js', '.agents/hooks.json', '.cursor/rules/qa-gate.mdc', '.clinerules/qa-gate.md',
+    ...adapters.map((a) => a.skillDir).filter(Boolean),
+  ];
   const backed = backupFiles(cwd, path.join(cwd, backupRel), toBackup);
   console.log(`Backup: ${backupRel}/ (${backed.length} entries)`);
   const res = installForIde(cwd, { ide: ideFlag, force: false, kitRoot: from });
   console.log(`Updated qa-gate to v${VERSION} (${res.adapters.join(', ') || 'none'}; ${diff.length} changed files).`);
+  for (const f of res.files.filter((x) => x.startsWith('note:') || x.includes('(upgraded'))) console.log(f.startsWith('note:') ? f : `note: ${f}`);
+  for (const n of cfgNotes) console.log(n);
+  console.log(`qa.config.json untouched. Rollback: copy ${backupRel}/ over the repo root.`);
   return 0;
 }
 
 // ───────────────────────── CLI ─────────────────────────
-const VALUE_FLAGS = new Set(['base', 'files', 'cwd', 'id', 'target', 'report', 'deviation', 'risk', 'phase', 'mode', 'note', 'explain', 'ide', 'file', 'code', 'reason', 'owner', 'name', 'section', 'from', 'security']);
+const VALUE_FLAGS = new Set(['base', 'files', 'cwd', 'id', 'target', 'report', 'deviation', 'risk', 'phase', 'mode', 'note', 'explain', 'ide', 'file', 'code', 'reason', 'owner', 'name', 'section', 'from', 'security', 'area', 'budget', 'task']);
 
 function readRawConfig(cwd) {
   const text = readText(path.join(cwd, 'qa.config.json'));
@@ -2384,6 +3028,8 @@ const HELP = `qa-gate ${VERSION}
   update --from <kit-dir> [--dry-run] [--force] [--ide auto|none|id1,id2]        (human-only)
   phase report --id <id> [--deviation t] [--risk t] | phase gate [--base REF]
   doctor [--verbose] [--json] | budget [--json]
+  docs lint [--verbose] [--json] | docs pack [--area a] [--task id] [--files a,b] [--budget tokens] [--json]
+  docs qa [--area a] [--task id] [--files a,b] [--budget tokens] [--json]   (exit 1 if a topic is unresolved)
   init [--force] [--ide auto|none|id1,id2] | install --target <dir> [--ide auto|none|id1,id2] [--verbose] [--json]
   hook pre-tool | hook stop | hook pre-tool-opencode | hook stop-opencode | hook pre-tool-antigravity | hook stop-antigravity [--ide <id>]`;
 
@@ -2400,7 +3046,7 @@ export async function main(argv) {
         const fmt = resolveFormat({ verbose: !!flags.verbose, json: !!flags.json });
         const res = await runCheck({ cwd, mode, base: typeof flags.base === 'string' ? flags.base : undefined, run: !!flags.run, online: !!flags.online, all: !!flags.all, filesOverride: flags.files ? String(flags.files).split(',') : undefined });
         const { cfg } = loadConfig(cwd);
-        if (fmt !== 'json' && flags.run) writeCheckArtifacts(cwd, res, cfg);
+        if (fmt !== 'json') writeCheckArtifacts(cwd, res, cfg);
         out(formatCheck(res, cfg, { format: fmt }));
         return res.errors ? 1 : 0;
       }
@@ -2480,6 +3126,46 @@ export async function main(argv) {
           out(g.findings.map((f) => `[${f.code}] ${f.path ?? ''} ${f.msg}`).join('\n') || 'phase-gate: PASS'); return g.errors ? 1 : 0;
         }
         out('usage: phase report|gate'); return 1;
+      }
+      case 'docs': {
+        const { cfg } = loadConfig(cwd);
+        const sub = pos[1] ?? 'lint';
+        if (sub === 'lint') {
+          const findings = lintDocs(cwd, cfg);
+          const errors = findings.filter((f) => f.sev === 'error').length;
+          const warnings = findings.length - errors;
+          if (flags.json) out(JSON.stringify({ errors, warnings, findings }, null, 2));
+          else if (flags.verbose) out([...findings.map((f) => `[${f.code}] ${f.path ?? ''} ${f.msg}`), `docs: ${errors ? 'FAIL' : 'PASS'} errors=${errors} warnings=${warnings}`].join('\n'));
+          else out(`docs: ${errors ? 'FAIL' : 'PASS'} errors=${errors} warnings=${warnings}`);
+          return errors ? 1 : 0;
+        }
+        if (sub === 'qa' || sub === 'ask' || sub === 'questions') {
+          const files = flags.files ? String(flags.files).split(',') : getDiff({ cwd, mode: 'worktree' }).map((f) => f.path);
+          const budgetTokens = flags.budget && flags.budget !== true ? Number(flags.budget) : 1200;
+          const qaRes = buildDocsQa(cwd, cfg, {
+            files,
+            area: typeof flags.area === 'string' ? flags.area : null,
+            task: typeof flags.task === 'string' ? flags.task : null,
+            budgetTokens,
+          });
+          out(flags.json ? JSON.stringify(qaRes, null, 2) : formatDocsQa(qaRes));
+          if (!qaRes.configured) return 1;
+          return qaRes.unresolved ? 1 : 0;
+        }
+        if (sub === 'pack' || sub === 'context') {
+          const files = flags.files ? String(flags.files).split(',') : getDiff({ cwd, mode: 'worktree' }).map((f) => f.path);
+          const budgetTokens = flags.budget && flags.budget !== true ? Number(flags.budget) : 1200;
+          const pack = buildDocsPack(cwd, cfg, {
+            files,
+            area: typeof flags.area === 'string' ? flags.area : null,
+            task: typeof flags.task === 'string' ? flags.task : null,
+            budgetTokens,
+          });
+          out(flags.json ? JSON.stringify(pack, null, 2) : formatDocsPack(pack));
+          return pack.configured ? 0 : 1;
+        }
+        out('usage: docs lint [--verbose] [--json] | docs pack [--area a] [--task id] [--files a,b] [--budget tokens] [--json] | docs qa [--area a] [--task id] [--files a,b] [--budget tokens] [--json]');
+        return 1;
       }
       case 'doctor': {
         const fmt = resolveFormat({ verbose: !!flags.verbose, json: !!flags.json });

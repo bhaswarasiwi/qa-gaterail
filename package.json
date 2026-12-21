@@ -1,6 +1,6 @@
 {
   "name": "qa-gate-kit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -18,5 +18,5 @@
     "cline"
   ],
   "engines": { "node": ">=18" },
-  "scripts": { "test": "node --test tests/qa.test.mjs tests/adapters.test.mjs" }
+  "scripts": { "test": "node --test tests/qa.test.mjs tests/adapters.test.mjs tests/docs.test.mjs tests/verdict.test.mjs" }
 }

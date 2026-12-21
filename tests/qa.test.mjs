@@ -1111,13 +1111,21 @@ test('FMT-02/03/04: resolveFormat and formatCheck agent mode', async () => {
 
   const cwd = mkRepo();
   put(cwd, 'apps/api/src/plan.ts', 'export const a = 2;\n');
-  const pass = await qa.runCheck({ cwd, mode: 'worktree' });
-  const out = qa.formatCheck(pass, qa.loadConfig(cwd).cfg, { format: 'agent' });
-  assert.equal(out, 'qa-gate: PASS');
+  const staticOnly = await qa.runCheck({ cwd, mode: 'worktree' });
+  assert.equal(staticOnly.verdict, 'PASS_STATIC_ONLY');
+  const out = qa.formatCheck(staticOnly, qa.loadConfig(cwd).cfg, { format: 'agent' });
+  assert.ok(out.startsWith('qa-gate: PASS_STATIC_ONLY errors=0 warnings=0'), out);
+  assert.ok(out.includes('not verified: --run not used'), out);
+
+  const pass = await qa.runCheck({ cwd, mode: 'worktree', run: true, runner: () => ({ code: 0, output: '' }) });
+  assert.equal(pass.verdict, 'PASS');
+  const passOut = qa.formatCheck(pass, qa.loadConfig(cwd).cfg, { format: 'agent' });
+  assert.ok(passOut.startsWith(`qa-gate: PASS errors=0 warnings=0 ran=${pass.ran.length}`), passOut);
+  assert.ok(passOut.includes('ran: '), passOut);
 
   const warnRes = { errors: 0, warnings: 2, findings: [{ code: 'S002', sev: 'warn', path: 'x', msg: 'y' }], areas: [], files: 1 };
   const warnOut = qa.formatCheck(warnRes, qa.mergeConfig(), { format: 'agent' });
-  assert.ok(warnOut.includes('2 warnings') && warnOut.includes('.qa/run/last-check.txt'));
+  assert.ok(warnOut.includes('warnings=2') && warnOut.includes('.qa/run/last-check.txt'), warnOut);
 });
 
 test('CTX-08..11: target fallback, doc-only language, orphanAreas, and context --active', () => {

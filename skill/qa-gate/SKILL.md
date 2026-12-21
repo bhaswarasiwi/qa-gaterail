@@ -5,35 +5,44 @@ description: Run QA gates before any code change is called done: bug fix, featur
 
 # qa-gate
 
-Gates run via `node .qa/qa.mjs` and cost 0 model tokens. They exist because you cannot grade your own work reliably: "it looks right" is how unverified code ships. Treat the verdict as binding, except for the false-positive protocol below.
+Gates run via `node .qa/qa.mjs` at zero LLM cost. They exist because you cannot grade your own work reliably. Treat the verdict as binding, except for the false-positive protocol below.
 
 ## Loop
-1. Orient once per task: `node .qa/qa.mjs context --active --json`. Use `context --json` only if you need to debug detection (sources, capabilities, orphan areas). Work only inside the reported `scope` and `area`. If a value is `unknown`, or you see `C005`/`C007`, stop and ask. Guessing a language, target or permission is how a wrong-environment pass happens.
+1. Orient once per task: `node .qa/qa.mjs context --active --json` (use `context --json` only to debug detection: sources, capabilities, orphan areas). Work only inside the reported `scope`/`area`. If a value is `unknown`, or you see `C005`/`C007`, stop and ask. Guessing a language, target or permission causes wrong-environment passes.
 2. Fixing a bug or touching tests: read `references/verify.md` first.
 3. Edit.
-4. Verify: `node .qa/qa.mjs check --run`. Fix the cause of each error; use `explain <CODE>` only if unclear. After 3 attempts, or the same findings twice, stop and report.
-5. Report (format below). Never say "done" without a passing `check --run` from this turn.
+4. Verify: `node .qa/qa.mjs check --run`. Output: `qa-gate: <VERDICT> errors= warnings= ran=`, `ran:` (commands, exit codes), `not verified:` (why). Fix each error's cause; `explain <CODE>` only if unclear. After 3 attempts or the same findings twice, stop and report.
+5. Report (below). Never say "done" without `qa-gate: PASS` from this turn; other verdicts are not a clean pass — report them as-is.
 
 ## Hard rules, and why
-- Never edit protected paths (qa.config.json, .qa/, CI workflows, .claude/settings*, CODEOWNERS) or `.qa/scope.json` / `.qa/task.json`. The agent being checked must not write the checker's policy.
-- Never delete, skip, `.only` or weaken a test, or lower a threshold. A green run you manufactured proves nothing.
-- Add a dependency only if the task needs it, confirm it exists, and name it. Invented package names are a supply-chain attack path.
-- Never commit secrets or .env files. Never use `--no-verify`, `core.hooksPath` or env switches that skip hooks.
-- If a hook denies an action, do not rephrase or route around it (another command, a script, a different tool). A denial is a decision: tell the human what you needed and why.
-- Stay in the active area. Backend work stays out of frontend and vice versa, unless `check` activates both (contract change).
+- Never edit protected paths (qa.config.json, .qa/, CI workflows, .claude/settings*, CODEOWNERS) or `.qa/scope.json`/`.qa/task.json`: the checked agent must not write the checker's policy.
+- Never delete, skip, `.only` or weaken a test, or lower a threshold: a green run you manufactured proves nothing.
+- Add a dependency only if needed, confirm it exists, name it: invented packages are a supply-chain attack path.
+- Never commit secrets or .env. Never use `--no-verify`, `core.hooksPath` or env switches that skip hooks.
+- If a hook denies an action, do not rephrase or route around it (another command, script or tool). Tell the human what you needed and why.
+- Stay in the active area: backend work stays out of frontend unless `check` activates both (contract change).
 - Status changes: `node .qa/qa.mjs transition <machine> <from> <to>` must return ok.
 
-## What a pass does and does not mean
-- `C002` or no commands ran: only static gates ran. Report "tests not run", never PASS.
-- Targets with `verification: manual` (mobile, desktop, embedded): name the manual check, never PASS. Static gates are not browser verification.
-- Engine cannot run (node missing, `MODULE_NOT_FOUND`, hook silent): say so, run from the project root once, and list what is unverified. Never substitute your own judgment for a PASS.
-- **P003 (uncommitted config change)**: warn, not error. If you see it, ask the human to commit `qa.config.json` before continuing. Do not try to commit it yourself (it is protected).
+## Docs single source
+If `docs.notesDir` is set: run `node .qa/qa.mjs docs pack` (or `docs qa`) once; read only its output, not the docs tree. Follow only the winner in "Decisions (Q&A)"; `UNRESOLVED`/`STALE` means stop and ask the human — never pick a note yourself. Never copy a canonical value (`docs.canonical`) into docs; link its source. `N001`–`N012` are gate-owned. Cite followed note ids/topics in the report.
+
+## Verdicts: quote verbatim, never shorten to PASS
+- `PASS`: static gates + configured commands ran and passed.
+- `PASS_STATIC_ONLY`: static gates only (`--run` unused, no profile command applies, or `staticOnly`). Say "tests not run".
+- `FLAKY`: a command failed once then passed every rerun (`X002`, `flakes.rerun`). Evidence, not a clean pass; root cause open.
+- `UNVERIFIED`: `C006` manual target (mobile, desktop, embedded). Name the manual check a human must run.
+- `FAIL`: errors > 0. Persistent command failure is `X001`; pass-then-fail reruns stay `FAIL`.
+- Engine cannot run (node missing, `MODULE_NOT_FOUND`, silent hook): say so, run once from the project root, list what is unverified. Never substitute your own judgment for a verdict.
+- **P003 (uncommitted config)**: warn, not error. Ask the human to commit `qa.config.json`; never commit it yourself.
 
 ## False positives
-The scanners are heuristics. If a finding looks wrong, do not dodge it (splitting a literal, renaming, obfuscating). Report code, `file:line` and why you think it is wrong. The human decides: `design.allow` and `secretAllow` are human-owned.
+The scanners are heuristics. If a finding looks wrong, do not dodge it (splitting a literal, renaming, obfuscating). Report code, `file:line` and why. The human decides: `design.allow` and `secretAllow` are human-owned.
 
 ## References: load one each, only for the active area
 Profile (`backend.md` or `frontend.md`), language, platform, and target (only when `verification` is not `local`). Read `references/context.md` once per task if a context field is unclear; otherwise skip. Never load a reference for an inactive area.
 
 ## Report: max 6 lines, in the human's language, codes verbatim
-Areas changed. Last line of `check --run`. New dependencies or none. **Not verified.** Open risks.
+- Areas changed; files touched. New dependencies or none.
+- Verdict line verbatim (`qa-gate: <VERDICT> ...`) and `ran:` commands/exit codes; if none ran, say why (`not verified:` / notes).
+- Not verified: manual targets, skipped or flaky commands, docs/Q&A sources followed (`docs pack`/`docs qa` note ids or "none").
+- Open risks, or "none".

@@ -112,6 +112,17 @@
       }
     }
   },
+  "docs": {
+    "notesDir": "docs/notes",
+    "index": "docs/INDEX.md",
+    "maxAgeDays": 180,
+    "maxNodeTokens": 900,
+    "canonical": []
+  },
+  "flakes": {
+    "rerun": 0,
+    "severity": "warn"
+  },
   "design": {
     "tokenFiles": [
       "**/tokens.*",

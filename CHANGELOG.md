@@ -3,12 +3,17 @@
 ## 0.3.0 (Unreleased)
 
 ### Breaking
-- **Default CLI output is now `agent` mode (1–2 lines)** on non-TTY stdout (`check`, `doctor`, `install`). Use `--verbose` for full output or `--json` for machine-readable output.
+- **Default CLI output is now `agent` mode** on non-TTY stdout (`check`, `doctor`, `install`). `check` now prints a verdict line (`qa-gate: <VERDICT> errors= warnings= [ran=]`), optional `ran:` / `not verified:` lines, and `details: .qa/run/last-check.txt` when findings exist. Use `--verbose` for full output or `--json` for machine-readable output.
+- **Explicit verdicts:** `check` returns `verdict` (`PASS`, `PASS_STATIC_ONLY`, `FAIL`, `FLAKY`, `UNVERIFIED`) and `verdictReason`; ledger entries keep `decision` and add `verdict`/`flaky`. Exit code is still `errors ? 1 : 0`.
+- **`C002` is conditional:** it fires only when `--run` is used, an active profile with commands is expected, and none ran; docs-only/unmapped changes and `staticOnly: true` profiles note the skip instead. For mapped non-static profiles `C002` remains an error in `--ci`.
+- **`X002` (new warning):** flaky command that failed once then passed every opt-in rerun. Never silently `PASS`; the verdict is `FLAKY`. Not upgraded to error in CI unless `flakes.severity` is `error`.
+- **New opt-in config `flakes: { rerun: 0, severity: "warn" }`** (rerun 0–3) and profile `staticOnly: true`. Existing configs need no changes.
 - **`state.json` schema v2:** keyed by `<ide>:<sessionId>` (`{ schemaVersion: 2, sessions: {} }`). Older state files reset on first run.
 - **Hook commands include `--ide <id>`.** Legacy commands without `--ide` remain supported via `unknown:<sessionId>`.
-- **`C002` is now an error in `--ci`** ("No commands configured or run" fails CI gates).
+- **`C002` is now an error in `--ci`** for active profiles with commands expected ("No commands configured or run" fails CI gates); docs-only/unmapped changes and `staticOnly: true` profiles are exempt.
 - **`.qa/.version` added:** `install` writes `.qa/.version`; `update` reads it (or falls back to `0.0.0` with a warning when upgrading pre-0.3.0 repos).
 - **`P001` → `P003` (`warn`) for uncommitted `qa.config.json`, `.qa/scope.json`, `.qa/task.json` in worktree** (`P001` remains `error` in CI and for `.qa/qa.mjs`). `P001`/`P002` messages now point to the human CLI.
+- **Update safety:** `doctor` warns on unknown config fields (`config.fields`) and on CI workflows that run `--run` while dependency install is still a `TODO(human)` placeholder (`ci.deps`). `update` validates the existing config against the new engine, prints notes/warnings without blocking, backs up config + IDE files, and never overwrites `qa.config.json`.
 
 ### Added
 - `qa.mjs update --from <kit>` (`--dry-run`, `--force`, `--ide`) with dynamic `engine/` + `skill/` diffing and automatic backup to `.qa/run/backup-<ts>/`. Human-only (`B001` blocks agents).
@@ -18,6 +23,18 @@
 - `protectedAllow` in `qa.config.json` (unlocks non-gate paths like `.github/workflows/ci-windows.yml` while keeping core gate files `qa.config.json`, `.qa/**`, `.github/workflows/qa-gate*.yml` un-bypassable).
 - Interactive security level prompt on TTY `install` (and `--security strict|balanced|relaxed` flag).
 - `docs/human-workflow.md` for solo/non-technical users.
+- `docs` config (opt-in, zero effect when absent) for a machine-checked single source: atomic notes (`docs.notesDir`) with `id/status/owner/last_verified/verified_by`, index sync (`docs.index`), token budget, and `docs.canonical` values that other docs must link to instead of copying. Rules `N001`–`N009` run inside `check` (and `doctor` adds a `docs` row); `docs lint` reports them directly.
+- `qa.mjs docs pack [--area] [--task] [--files] [--budget N] [--json]`: deterministic, token-bounded slice of the notes matching the current diff/area/task plus the active profile commands.
+- Docs ambiguity gate `N010`–`N012`: notes sharing `topic` are ordered by `last_verified` (newer wins, `N010` warn on the older); `supersedes`/`superseded_by` links resolve precedence (`N011` warn if the replaced note is still active); equally fresh contenders, supersede cycles or multiple live replacements are `N012` (error, unresolved).
+- `qa.mjs docs qa [--area] [--task] [--files] [--budget N] [--json]`: Q&A decision sheet ("which note should I follow?" + one answer per current rule + stale list). Stale, superseded and unresolved notes are withheld from answers; exits `1` while any topic is unresolved.
+- `docs pack` now prints `Decisions (Q&A)` from the same analysis and withholds stale/superseded/unresolved notes (`skipped` count); `N001`–`N012` checked by `docs lint`/`check`.
+- `docs/single-source.md`: config, note frontmatter, canonical semantics, commands.
+- Flaky rerun protocol (`X002`): with `flakes.rerun > 0`, a failing command is retried; if every rerun passes the result is `FLAKY` with exit-code evidence and saved log, otherwise `X001`/`FAIL`. Default `rerun: 0` keeps the old single-run behavior.
+- `C006`: active targets with `verification: manual` now emit a warning and the verdict `UNVERIFIED` instead of a plain `PASS`.
+- `doctor` rows `config.fields` (unknown keys from `validateConfigWarnings`) and `ci.deps` (`--run` workflow without dependency install).
+- `update` prints engine/install notes, validates existing `qa.config.json`, and backs up `qa.config.json`, `AGENTS.md`, `CLAUDE.md`, IDE settings/rules/skills/plugins in `.qa/run/backup-<ts>/`.
+- `verdict.test.mjs` (10 tests): verdict states, agent output, conditional `C002`, flaky reruns, config validation, update safety.
+- `parseFrontmatter` now parses inline arrays (`[a, b]`) and block lists (`- item`) in addition to scalars.
 - `context --active --json` for agents (active areas only, omitting `sources`, `capabilities`, `orphanAreas`, and `task.note`).
 - `.qa/run/checks/<ts>-<hash>.txt` (max 5) and `.qa/run/last-check.txt` (plain copy) on `check --run`, plus `.qa/run/last-install.json`.
 - `C003` (`gateWaivers`) explicitly excludes `.qa/` and `*.md`/`*.mdx`/`*.txt`/`*.rst`/`*.adoc`.
@@ -30,6 +47,8 @@
 - `install` no longer copies `skill/qa-gate/evals/` into target repos (`INS-02`).
 - `formatReport` groups repeated findings by code (`FMT-01`).
 - Workflow templates add `--verbose` to `check --ci --run`; unmodified `v0.2.0` workflows auto-upgrade by SHA1 match.
+- Check artifacts (`.qa/run/last-check.txt`) are written for every non-JSON `check` run, not only `--run`, so `details:` is never stale. `last-check.txt` is written even for `PASS_STATIC_ONLY`.
+- `verify.md` and `context.md` align with verdicts: `FLAKY`/`UNVERIFIED`/`PASS_STATIC_ONLY` are reported, never disguised as `PASS`; manual targets emit `C006`/`UNVERIFIED`.
 
 ## 0.2.0
 
