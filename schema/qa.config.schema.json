@@ -65,6 +65,17 @@
         "severity": { "enum": ["warn", "error"] }
       }
     },
+    "waves": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Opt-in structured waves JSON with deterministic sliding-window rotation of completed waves into CHANGELOG.md.",
+      "properties": {
+        "file": { "type": ["string", "null"], "minLength": 1 },
+        "changelog": { "type": "string", "minLength": 1 },
+        "keepDone": { "type": "integer", "minimum": 0 },
+        "maxDoneAgeDays": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
     "limits": {
       "type": "object",
       "additionalProperties": true,

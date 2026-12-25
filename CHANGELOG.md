@@ -16,6 +16,8 @@
 - **Update safety:** `doctor` warns on unknown config fields (`config.fields`) and on CI workflows that run `--run` while dependency install is still a `TODO(human)` placeholder (`ci.deps`). `update` validates the existing config against the new engine, prints notes/warnings without blocking, backs up config + IDE files, and never overwrites `qa.config.json`.
 
 ### Added
+- **Structured waves JSON (`waves` config, opt-in):** `waves show [--active] [--json]`, `waves lint`, `waves add`, `waves done`, and `waves rotate [--dry-run] [--json]` with deterministic sliding-window rotation (`keepDone`, `maxDoneAgeDays`) into append-only `CHANGELOG.md` (`W001`–`W003`). Preserves user-written wave text verbatim in its original language; all kit instructions and output stay in English. See `docs/waves.md`.
+- `qa.mjs update` now prints a migration tip if legacy `WAVES.md` / `docs/WAVES.md` is detected without `waves.file` configured.
 - `qa.mjs update --from <kit>` (`--dry-run`, `--force`, `--ide`) with dynamic `engine/` + `skill/` diffing and automatic backup to `.qa/run/backup-<ts>/`. Human-only (`B001` blocks agents).
 - `doctor` `version` row checking `.qa/.version` against `engine.VERSION`.
 - `docs/upgrade.md` documenting both `0.2.0 → 0.3.0` and `0.3.0+` upgrade paths.

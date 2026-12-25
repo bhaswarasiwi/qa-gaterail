@@ -72,6 +72,9 @@ export const RULES = {
   R001: ['error', 'Phase report missing or invalid', 'Generate it with: node .qa/qa.mjs phase report --id <phase>'],
   R002: ['error', 'Phase report understates recomputed errors', 'Report is not trusted. CI result wins.'],
   R003: ['error', 'Phase report SHA not in HEAD history', 'Regenerate the report on the current branch.'],
+  W001: ['error', 'Invalid waves.json', 'Fix waves.json (expected version: 1, unique wave ids, valid statuses).'],
+  W002: ['warn', 'Stale done waves ready to rotate', 'Run: node .qa/qa.mjs waves rotate'],
+  W003: ['warn', 'Both waves file and changelog edited', 'Update waves.json only and let `node .qa/qa.mjs waves rotate` append completed waves to CHANGELOG.md.'],
 };
 const CI_UPGRADE = new Set(['S002', 'D001', 'C002', 'C004', 'C007']);
 
@@ -136,6 +139,7 @@ export const DEFAULT_CONFIG = {
   design: { tokenFiles: [], componentDirs: [], allow: [] },
   docs: { notesDir: null, index: null, maxAgeDays: 180, maxNodeTokens: 900, canonical: [] },
   flakes: { rerun: 0, severity: 'warn' },
+  waves: { file: null, changelog: 'CHANGELOG.md', keepDone: 2, maxDoneAgeDays: 14 },
   context: { targets: {} },
   transitions: {},
   limits: { maxRetries: 3, hookMsgChars: 800, commandTimeoutSec: 300, logLines: 60, maxFindingsShown: 15, network: 'ci-only', contextHeaderMaxChars: 220 },
@@ -149,6 +153,7 @@ export function mergeConfig(user = {}) {
     design: { ...d.design, ...(user.design ?? {}) },
     docs: { ...d.docs, ...(user.docs ?? {}) },
     flakes: { ...d.flakes, ...(user.flakes ?? {}) },
+    waves: { ...d.waves, ...(user.waves ?? {}) },
     context: { ...d.context, ...(user.context ?? {}) },
     limits: { ...d.limits, ...(user.limits ?? {}) },
     protected: [...new Set([...d.protected, ...(user.protected ?? [])])],
@@ -237,6 +242,13 @@ export function validateConfig(cfg) {
     if (cfg.flakes.rerun != null && (!Number.isInteger(cfg.flakes.rerun) || cfg.flakes.rerun < 0 || cfg.flakes.rerun > 3)) errs.push('flakes.rerun must be an integer between 0 and 3');
     if (cfg.flakes.severity != null && !['warn', 'error'].includes(cfg.flakes.severity)) errs.push('flakes.severity must be one of: warn, error');
   }
+  if (cfg.waves != null && !isObj(cfg.waves)) errs.push('waves must be an object');
+  else if (cfg.waves) {
+    if (cfg.waves.file != null && (typeof cfg.waves.file !== 'string' || !cfg.waves.file.trim())) errs.push('waves.file must be a non-empty string or null');
+    if (cfg.waves.changelog != null && (typeof cfg.waves.changelog !== 'string' || !cfg.waves.changelog.trim())) errs.push('waves.changelog must be a non-empty string');
+    if (cfg.waves.keepDone != null && (!Number.isInteger(cfg.waves.keepDone) || cfg.waves.keepDone < 0)) errs.push('waves.keepDone must be a non-negative integer');
+    if (cfg.waves.maxDoneAgeDays != null && (typeof cfg.waves.maxDoneAgeDays !== 'number' || !Number.isFinite(cfg.waves.maxDoneAgeDays) || cfg.waves.maxDoneAgeDays < 0)) errs.push('waves.maxDoneAgeDays must be a non-negative number or null');
+  }
   if (!isObj(cfg.limits)) errs.push('limits must be an object');
   if (cfg.limits?.network != null && !['off', 'ci-only', 'always'].includes(cfg.limits.network)) errs.push('limits.network must be one of: off, ci-only, always');
   for (const k of ['hookMsgChars', 'commandTimeoutSec', 'logLines', 'maxFindingsShown', 'contextHeaderMaxChars']) {
@@ -249,9 +261,10 @@ export function validateConfig(cfg) {
 
 export function validateConfigWarnings(user = {}) {
   if (!user || typeof user !== 'object' || Array.isArray(user)) return [];
-  const KNOWN_TOP = new Set(['$schema', 'version', 'base', 'context', 'areas', 'profiles', 'design', 'docs', 'flakes', 'deps', 'limits', 'protected', 'protectedAllow', 'ignore', 'testGlobs', 'secretAllow', 'transitions']);
+  const KNOWN_TOP = new Set(['$schema', 'version', 'base', 'context', 'areas', 'profiles', 'design', 'docs', 'flakes', 'waves', 'deps', 'limits', 'protected', 'protectedAllow', 'ignore', 'testGlobs', 'secretAllow', 'transitions']);
   const KNOWN_LIMITS = new Set(['maxRetries', 'hookMsgChars', 'commandTimeoutSec', 'logLines', 'maxFindingsShown', 'contextHeaderMaxChars', 'network']);
   const KNOWN_FLAKES = new Set(['rerun', 'severity']);
+  const KNOWN_WAVES = new Set(['file', 'changelog', 'keepDone', 'maxDoneAgeDays']);
   const KNOWN_DEPS = new Set(['allow', 'minAgeDays']);
   const KNOWN_DESIGN = new Set(['tokenFiles', 'componentDirs', 'allow']);
   const KNOWN_DOCS = new Set(['notesDir', 'index', 'maxAgeDays', 'maxNodeTokens', 'canonical']);
@@ -262,6 +275,7 @@ export function validateConfigWarnings(user = {}) {
   if (user.design && typeof user.design === 'object') for (const k of Object.keys(user.design)) if (!KNOWN_DESIGN.has(k)) warns.push(`unknown design field "${k}"`);
   if (user.docs && typeof user.docs === 'object') for (const k of Object.keys(user.docs)) if (!KNOWN_DOCS.has(k)) warns.push(`unknown docs field "${k}"`);
   if (user.flakes && typeof user.flakes === 'object') for (const k of Object.keys(user.flakes)) if (!KNOWN_FLAKES.has(k)) warns.push(`unknown flakes field "${k}"`);
+  if (user.waves && typeof user.waves === 'object') for (const k of Object.keys(user.waves)) if (!KNOWN_WAVES.has(k)) warns.push(`unknown waves field "${k}"`);
   return warns;
 }
 
@@ -1743,6 +1757,185 @@ export function signature(findings) {
   return sha1(findings.filter((f) => f.sev === 'error').map((f) => `${f.code}|${f.path}|${String(f.msg).replace(/\d+/g, '#')}`).sort().join('\n'));
 }
 
+// ───────────────────────── waves JSON & changelog rotation ─────────────────────────
+const WAVE_STATUSES = new Set(['planned', 'active', 'done', 'blocked']);
+const WAVE_TASK_STATUSES = new Set(['open', 'active', 'done', 'blocked']);
+
+export function validateWavesData(data) {
+  const errs = [];
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return ['waves.json must be a JSON object'];
+  if (data.version !== 1) errs.push('waves.json version must be 1');
+  if (!Array.isArray(data.waves)) { errs.push('waves.json "waves" must be an array'); return errs; }
+  const seen = new Set();
+  for (let i = 0; i < data.waves.length; i++) {
+    const w = data.waves[i];
+    if (!w || typeof w !== 'object' || Array.isArray(w)) { errs.push(`waves[${i}] must be an object`); continue; }
+    if (typeof w.id !== 'string' || !w.id.trim()) errs.push(`waves[${i}].id must be a non-empty string`);
+    else if (seen.has(w.id)) errs.push(`duplicate wave id "${w.id}"`);
+    else seen.add(w.id);
+    if (typeof w.title !== 'string' || !w.title.trim()) errs.push(`waves[${i}].title must be a non-empty string`);
+    if (!WAVE_STATUSES.has(w.status)) errs.push(`waves[${i}].status must be one of: ${[...WAVE_STATUSES].join(', ')}`);
+    if (w.doneAt != null && (typeof w.doneAt !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(w.doneAt))) errs.push(`waves[${i}].doneAt must be ISO date (YYYY-MM-DD) or null`);
+    if (w.priority != null && (typeof w.priority !== 'number' || !Number.isFinite(w.priority))) errs.push(`waves[${i}].priority must be a finite number`);
+    if (w.tasks != null) {
+      if (!Array.isArray(w.tasks)) errs.push(`waves[${i}].tasks must be an array`);
+      else for (let j = 0; j < w.tasks.length; j++) {
+        const t = w.tasks[j];
+        if (!t || typeof t !== 'object') { errs.push(`waves[${i}].tasks[${j}] must be an object`); continue; }
+        if (typeof t.id !== 'string' || !t.id.trim()) errs.push(`waves[${i}].tasks[${j}].id must be a non-empty string`);
+        if (typeof t.title !== 'string' || !t.title.trim()) errs.push(`waves[${i}].tasks[${j}].title must be a non-empty string`);
+        if (t.status != null && !WAVE_TASK_STATUSES.has(t.status)) errs.push(`waves[${i}].tasks[${j}].status must be one of: ${[...WAVE_TASK_STATUSES].join(', ')}`);
+      }
+    }
+  }
+  return errs;
+}
+
+export function loadWaves(cwd, cfg) {
+  const rel = cfg?.waves?.file;
+  if (!rel) return { configured: false, file: null, data: null, errors: [] };
+  const abs = path.join(cwd, rel);
+  const raw = readText(abs);
+  if (raw == null) return { configured: true, file: rel, data: null, errors: [`${rel} not found`] };
+  let data;
+  try { data = JSON.parse(raw); } catch { return { configured: true, file: rel, data: null, errors: [`${rel} is not valid JSON`] }; }
+  return { configured: true, file: rel, data, errors: validateWavesData(data) };
+}
+
+export function isWaveEligibleForRotation(wave) {
+  if (!wave || wave.status !== 'done') return false;
+  if (Array.isArray(wave.tasks) && wave.tasks.some((t) => t.status !== 'done')) return false;
+  return true;
+}
+
+function daysSinceIsoDate(dateStr, nowMs) {
+  if (!dateStr) return NaN;
+  const ms = Date.parse(dateStr.length === 10 ? `${dateStr}T00:00:00Z` : dateStr);
+  return Number.isFinite(ms) ? (nowMs - ms) / 86400000 : NaN;
+}
+
+/** Determine which done waves stay in waves.json and which rotate to CHANGELOG.md. */
+export function planWaveRotation(data, wavesCfg = {}, { now = new Date() } = {}) {
+  const keepDone = Number.isInteger(wavesCfg.keepDone) ? wavesCfg.keepDone : 2;
+  const maxDoneAgeDays = typeof wavesCfg.maxDoneAgeDays === 'number' ? wavesCfg.maxDoneAgeDays : null;
+  const nowMs = typeof now === 'string' ? Date.parse(now) : now.getTime();
+  const waves = Array.isArray(data?.waves) ? data.waves : [];
+
+  const eligible = waves
+    .map((w, idx) => ({ w, idx }))
+    .filter(({ w }) => isWaveEligibleForRotation(w))
+    .sort((a, b) => {
+      const da = a.w.doneAt ?? '';
+      const db = b.w.doneAt ?? '';
+      if (da !== db) return db.localeCompare(da);
+      const pa = Number.isFinite(a.w.priority) ? a.w.priority : -Infinity;
+      const pb = Number.isFinite(b.w.priority) ? b.w.priority : -Infinity;
+      if (pa !== pb) return pb - pa;
+      return b.idx - a.idx;
+    });
+
+  const rotateSet = new Set();
+  for (let rank = 0; rank < eligible.length; rank++) {
+    const { w } = eligible[rank];
+    const age = daysSinceIsoDate(w.doneAt, nowMs);
+    const overKeep = rank >= keepDone;
+    const overAge = maxDoneAgeDays != null && Number.isFinite(age) && age > maxDoneAgeDays;
+    if (overKeep || overAge) rotateSet.add(w.id);
+  }
+
+  return {
+    keep: waves.filter((w) => !rotateSet.has(w.id)),
+    rotate: waves.filter((w) => rotateSet.has(w.id)),
+  };
+}
+
+/** Format a rotated wave entry for CHANGELOG.md, preserving user text verbatim. */
+export function formatWaveMarkdown(wave) {
+  const datePart = wave.doneAt ? ` (${wave.doneAt})` : '';
+  const lines = [`### ${wave.id} — ${wave.title}${datePart}`];
+  if (wave.summary) lines.push(wave.summary);
+  if (Array.isArray(wave.tasks) && wave.tasks.length) {
+    for (const t of wave.tasks) {
+      lines.push(`- [${t.status === 'done' ? 'x' : ' '}] ${t.id}: ${t.title}`);
+    }
+  }
+  if (Array.isArray(wave.refs) && wave.refs.length) {
+    lines.push(`Refs: ${wave.refs.join(', ')}`);
+  }
+  return lines.join('\n');
+}
+
+function appendWavesToChangelog(cwd, changelogRel, rotated) {
+  if (!rotated.length) return [];
+  const abs = path.join(cwd, changelogRel);
+  const existing = readText(abs) ?? '# Changelog\n';
+  const fresh = rotated.filter((w) => !new RegExp(`^###\\s+${escRe(w.id)}\\b`, 'm').test(existing));
+  if (!fresh.length) return [];
+  const section = '\n## Rotated Waves';
+  const blocks = fresh.map((w) => formatWaveMarkdown(w)).join('\n\n');
+  let next;
+  if (/^##\s+Rotated Waves\s*$/m.test(existing)) {
+    next = existing.trimEnd() + '\n\n' + blocks + '\n';
+  } else {
+    next = existing.trimEnd() + '\n' + section + '\n\n' + blocks + '\n';
+  }
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, next);
+  return fresh;
+}
+
+export function lintWaves(cwd, cfg, { files = [], now = new Date(), ctx = {} } = {}) {
+  const out = [];
+  const loaded = loadWaves(cwd, cfg);
+  if (!loaded.configured) return out;
+  for (const e of loaded.errors) out.push(finding('W001', loaded.file, e, null, ctx));
+  if (!loaded.errors.length && loaded.data) {
+    const plan = planWaveRotation(loaded.data, cfg.waves, { now });
+    if (plan.rotate.length) {
+      out.push(finding('W002', loaded.file, `${plan.rotate.length} done wave(s) ready to rotate (${plan.rotate.map((w) => w.id).join(', ')})`, null, ctx));
+    }
+  }
+  if (files.length && cfg.waves?.changelog) {
+    const touchedWaves = files.some((f) => toPosix(f.path ?? f) === toPosix(loaded.file));
+    const touchedChangelog = files.some((f) => toPosix(f.path ?? f) === toPosix(cfg.waves.changelog));
+    if (touchedWaves && touchedChangelog) {
+      out.push(finding('W003', cfg.waves.changelog, `both ${loaded.file} and ${cfg.waves.changelog} modified in the same diff`, null, ctx));
+    }
+  }
+  return out;
+}
+
+export function rotateWaves(cwd, cfg, { dryRun = false, now = new Date() } = {}) {
+  const loaded = loadWaves(cwd, cfg);
+  if (!loaded.configured) return { ok: false, error: 'waves.file is not configured in qa.config.json', rotated: [], kept: [] };
+  if (loaded.errors.length) return { ok: false, error: loaded.errors.join('; '), rotated: [], kept: [] };
+  const plan = planWaveRotation(loaded.data, cfg.waves, { now });
+  if (dryRun || !plan.rotate.length) {
+    return { ok: true, dryRun, file: loaded.file, changelog: cfg.waves.changelog, rotated: plan.rotate, kept: plan.keep, appended: [] };
+  }
+  const appended = appendWavesToChangelog(cwd, cfg.waves.changelog, plan.rotate);
+  const next = { ...loaded.data, waves: plan.keep };
+  const abs = path.join(cwd, loaded.file);
+  const tmp = `${abs}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+  fs.renameSync(tmp, abs);
+  return { ok: true, dryRun: false, file: loaded.file, changelog: cfg.waves.changelog, rotated: plan.rotate, kept: plan.keep, appended };
+}
+
+export function formatWavesSummary(data, { activeOnly = false } = {}) {
+  const waves = (data?.waves ?? []).filter((w) => !activeOnly || w.status !== 'done');
+  if (!waves.length) return 'waves: (none)';
+  const lines = [];
+  for (const w of waves) {
+    const tDone = Array.isArray(w.tasks) ? w.tasks.filter((t) => t.status === 'done').length : 0;
+    const tTotal = Array.isArray(w.tasks) ? w.tasks.length : 0;
+    const tasksPart = tTotal ? ` tasks=${tDone}/${tTotal}` : '';
+    const datePart = w.doneAt ? ` doneAt=${w.doneAt}` : '';
+    lines.push(`${w.id} [${w.status}]${tasksPart}${datePart} — ${w.title}`);
+  }
+  return lines.join('\n');
+}
+
 export async function runCheck(opts) {
   const { cwd, mode = 'worktree', run = false, online = false, all = false, filesOverride, fetchImpl, runner = defaultRunner, now = () => new Date().toISOString() } = opts;
   const ci = mode === 'ci';
@@ -1796,6 +1989,7 @@ export async function runCheck(opts) {
   findings.push(...await runGate('test-integrity', () => timed('test-integrity', () => gateTestIntegrity(files, cfg, ctx))));
   findings.push(...await runGate('waivers', () => timed('waivers', () => gateWaivers(files, cfg, ctx))));
   findings.push(...await runGate('docs', () => timed('docs', () => lintDocs(cwd, cfg, { now: now() }))));
+  findings.push(...await runGate('waves', () => timed('waves', () => lintWaves(cwd, cfg, { files, now: now(), ctx }))));
   findings.push(...await runGate('secrets', () => timed('secrets', () => gateSecrets(files, cfg, ctx))));
   const deps = await runGate('deps', () => timed('deps', () => gateDeps(files, cfg, ctx, readers)));
   findings.push(...deps.findings);
@@ -2427,6 +2621,12 @@ export function doctor(cwd) {
     const dw = df.length - de;
     add(de ? 'FAIL' : dw ? 'warn' : 'ok', 'docs', de || dw ? `${de} errors, ${dw} warnings (node .qa/qa.mjs docs lint)` : 'single source ok');
   }
+  if (loaded.cfg.waves?.file) {
+    const wf = lintWaves(cwd, loaded.cfg);
+    const we = wf.filter((f) => f.sev === 'error').length;
+    const ww = wf.length - we;
+    add(we ? 'FAIL' : ww ? 'warn' : 'ok', 'waves', we || ww ? `${we} errors, ${ww} warnings (node .qa/qa.mjs waves lint)` : `${loaded.cfg.waves.file} valid`);
+  }
 
   // Capabilities are observed, never inferred from config alone. A missing tool
   // is a warning: it only becomes fatal when a command that needs it runs.
@@ -2756,12 +2956,16 @@ export function cmdUpdate(cwd, argv = []) {
   console.log(`Updated qa-gate to v${VERSION} (${res.adapters.join(', ') || 'none'}; ${diff.length} changed files).`);
   for (const f of res.files.filter((x) => x.startsWith('note:') || x.includes('(upgraded'))) console.log(f.startsWith('note:') ? f : `note: ${f}`);
   for (const n of cfgNotes) console.log(n);
+  const legacyWaves = ['WAVES.md', 'docs/WAVES.md'].find((p) => fs.existsSync(path.join(cwd, p)));
+  if (legacyWaves && !loadConfig(cwd).cfg.waves?.file) {
+    console.log(`note: detected legacy ${legacyWaves}. Migrate it to JSON (docs/waves.json) and configure "waves.file" in qa.config.json for automatic CHANGELOG rotation. See docs/waves.md.`);
+  }
   console.log(`qa.config.json untouched. Rollback: copy ${backupRel}/ over the repo root.`);
   return 0;
 }
 
 // ───────────────────────── CLI ─────────────────────────
-const VALUE_FLAGS = new Set(['base', 'files', 'cwd', 'id', 'target', 'report', 'deviation', 'risk', 'phase', 'mode', 'note', 'explain', 'ide', 'file', 'code', 'reason', 'owner', 'name', 'section', 'from', 'security', 'area', 'budget', 'task']);
+const VALUE_FLAGS = new Set(['base', 'files', 'cwd', 'id', 'target', 'report', 'deviation', 'risk', 'phase', 'mode', 'note', 'explain', 'ide', 'file', 'code', 'reason', 'owner', 'name', 'section', 'from', 'security', 'area', 'budget', 'task', 'title', 'status', 'summary', 'priority', 'done-at']);
 
 function readRawConfig(cwd) {
   const text = readText(path.join(cwd, 'qa.config.json'));
@@ -3030,6 +3234,8 @@ const HELP = `qa-gate ${VERSION}
   doctor [--verbose] [--json] | budget [--json]
   docs lint [--verbose] [--json] | docs pack [--area a] [--task id] [--files a,b] [--budget tokens] [--json]
   docs qa [--area a] [--task id] [--files a,b] [--budget tokens] [--json]   (exit 1 if a topic is unresolved)
+  waves show [--active] [--json] | waves lint [--json] | waves rotate [--dry-run] [--json]
+  waves add --id <id> --title "<text>" [--status s] [--priority n] [--summary "<text>"] | waves done --id <id> [--summary "<text>"] [--done-at YYYY-MM-DD]
   init [--force] [--ide auto|none|id1,id2] | install --target <dir> [--ide auto|none|id1,id2] [--verbose] [--json]
   hook pre-tool | hook stop | hook pre-tool-opencode | hook stop-opencode | hook pre-tool-antigravity | hook stop-antigravity [--ide <id>]`;
 
@@ -3113,6 +3319,77 @@ export async function main(argv) {
       }
       case 'config': return cmdConfig(cwd, argv.slice(1));
       case 'update': return cmdUpdate(cwd, argv.slice(1));
+      case 'waves': {
+        const { cfg } = loadConfig(cwd);
+        const sub = pos[1] ?? 'show';
+        if (sub === 'lint') {
+          const findings = lintWaves(cwd, cfg);
+          const errors = findings.filter((f) => f.sev === 'error').length;
+          const warnings = findings.length - errors;
+          if (flags.json) out(JSON.stringify({ errors, warnings, findings }, null, 2));
+          else out([...findings.map((f) => `[${f.code}] ${f.path ?? ''} ${f.msg}`), `waves: ${errors ? 'FAIL' : 'PASS'} errors=${errors} warnings=${warnings}`].join('\n'));
+          return errors ? 1 : 0;
+        }
+        if (sub === 'rotate') {
+          const res = rotateWaves(cwd, cfg, { dryRun: !!flags['dry-run'] });
+          if (!res.ok) { out(`waves rotate error: ${res.error}`); return 1; }
+          if (flags.json) out(JSON.stringify(res, null, 2));
+          else if (!res.rotated.length) out('waves: nothing to rotate');
+          else out(`waves ${res.dryRun ? 'dry-run' : 'rotated'}: ${res.rotated.map((w) => w.id).join(', ')} -> ${res.changelog}`);
+          return 0;
+        }
+        if (sub === 'add' || sub === 'done') {
+          const loaded = loadWaves(cwd, cfg);
+          if (!loaded.configured) { out('waves.file is not configured in qa.config.json'); return 1; }
+          const abs = path.join(cwd, loaded.file);
+          const data = loaded.data ?? { version: 1, waves: [] };
+          if (sub === 'add') {
+            if (!flags.id || flags.id === true || !flags.title || flags.title === true) {
+              out('usage: waves add --id <id> --title "<text>" [--status planned|active|done|blocked] [--priority n] [--summary "<text>"]');
+              return 1;
+            }
+            const status = typeof flags.status === 'string' ? flags.status : 'active';
+            const entry = {
+              id: String(flags.id),
+              title: String(flags.title),
+              status,
+              priority: flags.priority !== undefined && flags.priority !== true ? Number(flags.priority) : null,
+              doneAt: status === 'done' ? (typeof flags['done-at'] === 'string' ? flags['done-at'] : new Date().toISOString().slice(0, 10)) : null,
+              summary: typeof flags.summary === 'string' ? flags.summary : '',
+              tasks: [],
+              refs: [],
+            };
+            if (data.waves.some((w) => w.id === entry.id)) { out(`wave "${entry.id}" already exists`); return 1; }
+            data.waves.push(entry);
+          } else {
+            if (!flags.id || flags.id === true) { out('usage: waves done --id <id> [--summary "<text>"] [--done-at YYYY-MM-DD]'); return 1; }
+            const w = data.waves.find((x) => x.id === String(flags.id));
+            if (!w) { out(`wave "${flags.id}" not found`); return 1; }
+            w.status = 'done';
+            w.doneAt = typeof flags['done-at'] === 'string' ? flags['done-at'] : new Date().toISOString().slice(0, 10);
+            if (typeof flags.summary === 'string') w.summary = flags.summary;
+            if (Array.isArray(w.tasks)) for (const t of w.tasks) t.status = 'done';
+          }
+          const errs = validateWavesData(data);
+          if (errs.length) { out(`invalid waves.json: ${errs.join('; ')}`); return 1; }
+          fs.mkdirSync(path.dirname(abs), { recursive: true });
+          const tmp = `${abs}.tmp`;
+          fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
+          fs.renameSync(tmp, abs);
+          out(`waves ${sub}: ${flags.id}`);
+          return 0;
+        }
+        const loaded = loadWaves(cwd, cfg);
+        if (!loaded.configured) { out('waves.file is not configured in qa.config.json'); return 1; }
+        if (loaded.errors.length) { out(`invalid waves.json: ${loaded.errors.join('; ')}`); return 1; }
+        if (flags.json) {
+          const outData = flags.active ? { ...loaded.data, waves: loaded.data.waves.filter((w) => w.status !== 'done') } : loaded.data;
+          out(JSON.stringify(outData, null, 2));
+        } else {
+          out(formatWavesSummary(loaded.data, { activeOnly: !!flags.active }));
+        }
+        return 0;
+      }
       case 'phase': {
         const { cfg } = loadConfig(cwd);
         if (pos[1] === 'report') {

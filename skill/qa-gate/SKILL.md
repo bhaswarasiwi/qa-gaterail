@@ -26,6 +26,9 @@ Gates run via `node .qa/qa.mjs` at zero LLM cost. They exist because you cannot 
 ## Docs single source
 If `docs.notesDir` is set: run `node .qa/qa.mjs docs pack` (or `docs qa`) once; read only its output, not the docs tree. Follow only the winner in "Decisions (Q&A)"; `UNRESOLVED`/`STALE` means stop and ask the human — never pick a note yourself. Never copy a canonical value (`docs.canonical`) into docs; link its source. `N001`–`N012` are gate-owned. Cite followed note ids/topics in the report.
 
+## Waves JSON
+If `waves.file` is set: read `node .qa/qa.mjs waves show --active` instead of scanning long markdown wave logs. Update status in `waves.json` (`waves add` / `waves done`), and do **not** edit `CHANGELOG.md` directly for wave tasks—let `node .qa/qa.mjs waves rotate` append completed stale waves automatically (`W001`–`W003`). Preserve user-written note/wave text verbatim in the user's original language. When upgrading a repo that still has a legacy `WAVES.md`, offer to migrate it to `docs/waves.json` following `docs/waves.md` without translating or altering user details.
+
 ## Verdicts: quote verbatim, never shorten to PASS
 - `PASS`: static gates + configured commands ran and passed.
 - `PASS_STATIC_ONLY`: static gates only (`--run` unused, no profile command applies, or `staticOnly`). Say "tests not run".

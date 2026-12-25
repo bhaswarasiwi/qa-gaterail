@@ -1379,3 +1379,57 @@ test('PROT-07/CFG-07/SEC-01: protectedAllow unlocks non-gate workflows, protects
   assert.equal(soloCfg.deps.minAgeDays, 0);
   assert.equal(soloCfg.limits.maxRetries, 5);
 });
+
+test('WAV-01..05: waves JSON validation, sliding-window rotation, verbatim user language, W001/W002/W003, and doctor row', () => {
+  const cwd = mkRepo();
+  const cfgObj = JSON.parse(fs.readFileSync(path.join(cwd, 'qa.config.json'), 'utf8'));
+  cfgObj.waves = { file: 'docs/waves.json', changelog: 'CHANGELOG.md', keepDone: 2, maxDoneAgeDays: 14 };
+  put(cwd, 'qa.config.json', JSON.stringify(cfgObj, null, 2));
+  put(cwd, 'CHANGELOG.md', '# Changelog\n');
+
+  const sample = {
+    version: 1,
+    waves: [
+      { id: 'P15', title: 'Perbaiki login lama', status: 'done', priority: 15, doneAt: '2026-12-20', summary: 'Catatan asli bahasa Indonesia tetap utuh.', tasks: [{ id: 'P15-1', title: 'Cek token', status: 'done' }], refs: ['apps/api/auth.ts'] },
+      { id: 'P16', title: 'Refactor header', status: 'done', priority: 16, doneAt: '2026-12-22', summary: 'Kept warm inside waves.json.', tasks: [] },
+      { id: 'P17', title: 'Export CSV', status: 'done', priority: 17, doneAt: '2026-12-24', summary: 'Most recent done wave.', tasks: [] },
+      { id: 'P18', title: 'Search filter', status: 'active', priority: 18, doneAt: null, summary: 'Still active.', tasks: [{ id: 'P18-1', title: 'Add filter', status: 'open' }] },
+      { id: 'P14', title: 'Half-done wave', status: 'done', priority: 14, doneAt: '2026-12-01', summary: 'Must NOT rotate while a task is open.', tasks: [{ id: 'P14-1', title: 'Pending task', status: 'open' }] },
+    ],
+  };
+  put(cwd, 'docs/waves.json', JSON.stringify(sample, null, 2));
+
+  const cfg = qa.loadConfig(cwd).cfg;
+  const now = new Date('2026-12-25T00:00:00Z');
+
+  // WAV-01: lintWaves flags W002 for P15 only (P14 has an open task; P16/P17 are within keepDone=2)
+  const lint = qa.lintWaves(cwd, cfg, { now });
+  assert.equal(lint.filter((f) => f.code === 'W001').length, 0);
+  const w002 = lint.find((f) => f.code === 'W002');
+  assert.ok(w002 && w002.msg.includes('P15') && !w002.msg.includes('P14') && !w002.msg.includes('P16'));
+
+  // WAV-02: rotateWaves dry-run does not modify files
+  const dry = qa.rotateWaves(cwd, cfg, { dryRun: true, now });
+  assert.equal(dry.ok, true);
+  assert.deepEqual(dry.rotated.map((w) => w.id), ['P15']);
+  assert.equal(fs.readFileSync(path.join(cwd, 'CHANGELOG.md'), 'utf8'), '# Changelog\n');
+
+  // WAV-03: rotateWaves appends P15 verbatim to CHANGELOG.md and keeps P16/P17/P18/P14
+  const rot = qa.rotateWaves(cwd, cfg, { now });
+  assert.equal(rot.ok, true);
+  assert.deepEqual(rot.rotated.map((w) => w.id), ['P15']);
+  const cl = fs.readFileSync(path.join(cwd, 'CHANGELOG.md'), 'utf8');
+  assert.ok(cl.includes('### P15 — Perbaiki login lama (2026-12-20)'));
+  assert.ok(cl.includes('Catatan asli bahasa Indonesia tetap utuh.'));
+  assert.ok(cl.includes('- [x] P15-1: Cek token'));
+  const updated = JSON.parse(fs.readFileSync(path.join(cwd, 'docs/waves.json'), 'utf8'));
+  assert.deepEqual(updated.waves.map((w) => w.id).sort(), ['P14', 'P16', 'P17', 'P18']);
+
+  // WAV-04: W003 warns when both waves file and changelog are modified in the same diff
+  const w003 = qa.lintWaves(cwd, cfg, { files: ['docs/waves.json', 'CHANGELOG.md'], now });
+  assert.ok(w003.some((f) => f.code === 'W003'));
+
+  // WAV-05: W001 catches duplicate ids and doctor reports waves row ok when clean
+  assert.ok(qa.validateWavesData({ version: 1, waves: [{ id: 'A', title: 'x', status: 'active' }, { id: 'A', title: 'y', status: 'done' }] }).some((e) => e.includes('duplicate')));
+  assert.equal(qa.doctor(cwd).find((r) => r.id === 'waves')?.status, 'ok');
+});
