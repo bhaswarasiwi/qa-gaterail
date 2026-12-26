@@ -18,5 +18,5 @@
     "cline"
   ],
   "engines": { "node": ">=18" },
-  "scripts": { "test": "node --test tests/qa.test.mjs tests/adapters.test.mjs tests/docs.test.mjs tests/verdict.test.mjs" }
+  "scripts": { "test": "node --test tests/qa.test.mjs tests/adapters.test.mjs tests/docs.test.mjs tests/verdict.test.mjs tests/ci-lint.test.mjs" }
 }

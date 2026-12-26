@@ -31,7 +31,7 @@ git add -A && git commit -m "chore(qa): update qa-gaterail"
 - If `.qa/.version` is missing in a repo that already has `.qa/qa.mjs`, `update` assumes a pre-`0.3.0` installation (`0.0.0`) with a warning and upgrades safely.
 - `qa.config.json`, `.qa/scope.json`, and `.qa/task.json` are never overwritten by `update` (`install` also never overwrites an existing `qa.config.json`).
 - **Update safety:** all newer gates/features are opt-in and existing configs stay valid:
-  - `docs` is inactive without a `docs` block; `flakes.rerun` defaults to `0`; `C002` fires only for active profiles with commands (docs-only/unmapped changes and `staticOnly: true` profiles are not blocked).
+  - `docs` is inactive without a `docs` block; `flakes.rerun` defaults to `0`; `C002` fires only for active profiles with commands (docs-only/unmapped changes and `staticOnly: true` profiles are not blocked). `areas.<name>.verify` is optional and adds no findings to configs without it; `docs pack` only lists it when that area is active.
   - `update --dry-run` prints planned file changes, preserved files, and config check notes without writing anything.
   - `update` backs up `qa.config.json`, `AGENTS.md`, `CLAUDE.md`, IDE settings/hooks/rules/skills/plugins, and the engine to `.qa/run/backup-<ts>/`, then prints validation notes for the existing config against the new engine.
   - `doctor` reports `config.fields` (unknown keys) and `ci.deps` (workflow runs `--run` with a `TODO(human)` dependency-install placeholder) as warnings, never as failures. Replace the placeholder with your real install command (e.g. `npm ci`) so `--run` works in CI.

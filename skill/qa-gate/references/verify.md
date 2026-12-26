@@ -10,6 +10,7 @@ The gate proves rules were not broken. It cannot prove the change is correct. Th
 6. Flaky or intermittent: rerun the failing test alone 3 times, or enable `flakes.rerun` (1-3). A consistent pass is verdict `FLAKY` (`X002`), never PASS; any rerun failure stays `X001`/`FAIL`. Report both with exit-code evidence. Never add sleeps or retries to mask it, and never mark it skipped.
 7. Evidence is the command, exit code and counts, quoted from the real output. Do not paraphrase a result you did not see.
 8. Before "done", read your own diff: leftover debug output, TODOs, commented-out code, edits unrelated to the task. Every changed file must map to the task.
+   Area `verify` commands (e.g. `ci.verify` running a config linter) are deterministic pre-flight checks: an `X001` names the broken pattern, fix it before rerunning.
 9. Say what you did not verify: browser or device, production data, concurrency, performance, other platforms.
 
 Done when: verdict is `PASS` (static gates + commands), the repro (bugs) went red then green, and "Not verified" is stated honestly. `PASS_STATIC_ONLY`, `FLAKY` and `UNVERIFIED` are reported, never disguised as `PASS`.

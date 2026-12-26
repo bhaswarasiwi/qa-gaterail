@@ -186,6 +186,7 @@ export function validateConfig(cfg) {
     if (!isStrArr(a.paths) || a.paths.length === 0) errs.push(`area "${n}": paths must be a non-empty string array`);
     if (a.profile && !(a.profile in (cfg.profiles ?? {}))) errs.push(`area "${n}": unknown profile "${a.profile}"`);
     if (a.language != null && (typeof a.language !== 'string' || !a.language.trim())) errs.push(`area "${n}": language must be a non-empty string`);
+    if (a.verify != null && (typeof a.verify !== 'string' || !a.verify.trim())) errs.push(`area "${n}": verify must be a non-empty string`);
     if (a.target != null) {
       if (typeof a.target !== 'string' || !a.target) errs.push(`area "${n}": target must be a non-empty string`);
       else if (!targetIds.has(a.target)) errs.push(`area "${n}": unknown target "${a.target}" (define it in context.targets)`);
@@ -1603,6 +1604,7 @@ export function buildDocsPack(cwd, cfg, { files = [], area = null, task = null, 
   const scored = scoredAll.filter(({ n }) => !analysis.suppressed.has(n.id)).sort(sortScored);
   const commands = [];
   const seenCmd = new Set();
+  const cmdName = (c) => (c.area ? `${c.area}.${c.key}` : `${c.profile}.${c.key}`);
   for (const p of profiles) {
     for (const [key, cmd] of Object.entries(cfg.profiles?.[p]?.commands ?? {})) {
       if (!cmd || !cmd.trim() || cmd.trim() === '...' || seenCmd.has(cmd)) continue;
@@ -1610,7 +1612,13 @@ export function buildDocsPack(cwd, cfg, { files = [], area = null, task = null, 
       commands.push({ profile: p, key, cmd });
     }
   }
-  let used = estimateTokens([commands.map((c) => `${c.profile}.${c.key}: ${c.cmd}`).join('\n'), decisions.map(decisionLine).join('\n')].join('\n'));
+  for (const a of areas) {
+    const cmd = cfg.areas?.[a]?.verify;
+    if (typeof cmd !== 'string' || !cmd.trim() || cmd.trim() === '...' || seenCmd.has(cmd)) continue;
+    seenCmd.add(cmd);
+    commands.push({ area: a, key: 'verify', cmd });
+  }
+  let used = estimateTokens([commands.map((c) => `${cmdName(c)}: ${c.cmd}`).join('\n'), decisions.map(decisionLine).join('\n')].join('\n'));
   const picked = [];
   let omitted = 0;
   for (const { n } of scored) {
@@ -1629,7 +1637,7 @@ export function formatDocsPack(pack) {
   const lines = [`# qa-gate context pack — area=${pack.areas.join(',') || '-'} (${pack.notes.length} note${pack.notes.length === 1 ? '' : 's'}, ≈${pack.tokens}/${pack.budgetTokens} tokens)`];
   if (pack.commands.length) {
     lines.push('', '## Verify');
-    for (const c of pack.commands) lines.push(`- ${c.profile}.${c.key}: ${c.cmd}`);
+    for (const c of pack.commands) lines.push(`- ${c.area ? `${c.area}.${c.key}` : `${c.profile}.${c.key}`}: ${c.cmd}`);
   }
   if (pack.decisions?.length) {
     lines.push('', '## Decisions (Q&A)');
@@ -1936,6 +1944,8 @@ export function formatWavesSummary(data, { activeOnly = false } = {}) {
   return lines.join('\n');
 }
 
+const cmdLabel = (x) => (x.area ? `${x.area}.${x.key}` : `${x.profile}.${x.key}`);
+
 export async function runCheck(opts) {
   const { cwd, mode = 'worktree', run = false, online = false, all = false, filesOverride, fetchImpl, runner = defaultRunner, now = () => new Date().toISOString() } = opts;
   const ci = mode === 'ci';
@@ -2019,62 +2029,82 @@ export async function runCheck(opts) {
   const seenCmds = new Set();
   const flakesCfg = { rerun: 0, severity: 'warn', ...(cfg.flakes ?? {}) };
   const activeProfiles = routed.profiles;
-  const allStaticOnly = activeProfiles.length > 0 && activeProfiles.every((p) => cfg.profiles[p]?.staticOnly === true);
+  const commandPlan = [];
+  for (const prof of activeProfiles) {
+    for (const [key, cmd] of Object.entries(cfg.profiles[prof]?.commands ?? {})) {
+      commandPlan.push({ profile: prof, key, cmd });
+    }
+  }
+  for (const name of routed.areas) {
+    const verify = cfg.areas?.[name]?.verify;
+    if (typeof verify === 'string' && verify.trim() && verify.trim() !== '...') {
+      commandPlan.push({ area: name, key: 'verify', cmd: verify });
+    }
+  }
+  const plannedCmds = commandPlan.filter((x) => x.cmd && x.cmd.trim() && x.cmd.trim() !== '...');
+  const allStaticOnly = activeProfiles.length > 0
+    && activeProfiles.every((p) => cfg.profiles[p]?.staticOnly === true)
+    && !plannedCmds.some((x) => x.area);
   if (run) {
     if (contextBlocked) notes.push('commands skipped: task context invalid (C005)');
     else if (!all && findings.some((f) => f.sev === 'error')) notes.push('commands skipped: fix static errors first');
     else {
-      outer: for (const prof of activeProfiles) {
-        for (const [key, cmd] of Object.entries(cfg.profiles[prof]?.commands ?? {})) {
-          if (!cmd || !cmd.trim() || cmd.trim() === '...') continue;
-          if (seenCmds.has(cmd)) { notes.push(`deduped command: ${cmd}`); continue; }
-          seenCmds.add(cmd);
-          const s = performance.now();
-          const r = runner(cmd, { cwd, timeoutSec: commandTimeout(cfg) });
-          const firstCode = r.code;
-          const codes = [r.code];
-          let flakyPass = false;
-          if (r.code !== 0 && flakesCfg.rerun > 0) {
-            // Diagnostic reruns only: every rerun must pass to classify FLAKY.
-            // Any rerun failure keeps the original failure (X001). rerun=0 is the default.
-            let consistent = true;
-            for (let i = 0; i < flakesCfg.rerun; i++) {
-              const rr = runner(cmd, { cwd, timeoutSec: commandTimeout(cfg) });
-              codes.push(rr.code);
-              if (rr.code !== 0) { consistent = false; break; }
-            }
-            flakyPass = consistent && codes.length === 1 + flakesCfg.rerun;
+      for (const item of plannedCmds) {
+        const { cmd } = item;
+        if (seenCmds.has(cmd)) { notes.push(`deduped command: ${cmd}`); continue; }
+        seenCmds.add(cmd);
+        const label = cmdLabel(item);
+        const logName = item.area ? `area.${item.area}.${item.key}` : `${item.profile}.${item.key}`;
+        const ranBase = item.area ? { area: item.area, key: item.key } : { profile: item.profile, key: item.key };
+        const s = performance.now();
+        const r = runner(cmd, { cwd, timeoutSec: commandTimeout(cfg) });
+        const firstCode = r.code;
+        const codes = [r.code];
+        let flakyPass = false;
+        if (r.code !== 0 && flakesCfg.rerun > 0) {
+          // Diagnostic reruns only: every rerun must pass to classify FLAKY.
+          // Any rerun failure keeps the original failure (X001). rerun=0 is the default.
+          let consistent = true;
+          for (let i = 0; i < flakesCfg.rerun; i++) {
+            const rr = runner(cmd, { cwd, timeoutSec: commandTimeout(cfg) });
+            codes.push(rr.code);
+            if (rr.code !== 0) { consistent = false; break; }
           }
-          const ms = Math.round(performance.now() - s);
-          if (r.code !== 0 && !flakyPass) {
-            ran.push({ profile: prof, key, code: r.code, ms, ...(codes.length > 1 ? { attempts: codes.length } : {}) });
-            const log = writeLog(cwd, `${prof}.${key}`, r.output);
-            const rerunNote = codes.length > 1 ? ` after ${codes.length} attempts (exit codes: ${codes.join(' -> ')})` : '';
-            findings.push(finding('X001', null, `${prof}.${key} exit ${r.code}${rerunNote}\n${digest(r.output, cfg.limits.logLines)}\nfull log: ${log}`, null, ctx));
-            if (!all) break outer;
-            continue;
-          }
-          if (flakyPass) {
-            const log = writeLog(cwd, `${prof}.${key}`, r.output);
-            ran.push({ profile: prof, key, code: 0, ms, attempts: codes.length, flaky: true });
-            flaky.push({ profile: prof, key, command: cmd, attempts: codes.length, codes: [...codes], log });
-            const f = finding('X002', null, `${prof}.${key} failed (exit ${firstCode}) then passed ${codes.length - 1}/${codes.length - 1} reruns (exit codes: ${codes.join(' -> ')})\nfirst failure log: ${log}`, null, ctx);
-            if (flakesCfg.severity === 'error') f.sev = 'error';
-            findings.push(f);
-            continue;
-          }
-          ran.push({ profile: prof, key, code: r.code, ms });
+          flakyPass = consistent && codes.length === 1 + flakesCfg.rerun;
         }
+        const ms = Math.round(performance.now() - s);
+        if (r.code !== 0 && !flakyPass) {
+          ran.push({ ...ranBase, code: r.code, ms, ...(codes.length > 1 ? { attempts: codes.length } : {}) });
+          const log = writeLog(cwd, logName, r.output);
+          const rerunNote = codes.length > 1 ? ` after ${codes.length} attempts (exit codes: ${codes.join(' -> ')})` : '';
+          findings.push(finding('X001', null, `${label} exit ${r.code}${rerunNote}\n${digest(r.output, cfg.limits.logLines)}\nfull log: ${log}`, null, ctx));
+          if (!all) break;
+          continue;
+        }
+        if (flakyPass) {
+          const log = writeLog(cwd, logName, r.output);
+          ran.push({ ...ranBase, code: 0, ms, attempts: codes.length, flaky: true });
+          flaky.push({ ...ranBase, command: cmd, attempts: codes.length, codes: [...codes], log });
+          const f = finding('X002', null, `${label} failed (exit ${firstCode}) then passed ${codes.length - 1}/${codes.length - 1} reruns (exit codes: ${codes.join(' -> ')})\nfirst failure log: ${log}`, null, ctx);
+          if (flakesCfg.severity === 'error') f.sev = 'error';
+          findings.push(f);
+          continue;
+        }
+        ran.push({ ...ranBase, code: r.code, ms });
       }
     }
     if (!contextBlocked && files.length > 0 && ran.length === 0 && !findings.some((f) => f.sev === 'error')) {
-      // C002 only when an active profile is expected to provide commands. Docs-only
-      // changes and explicitly staticOnly profiles are static gates only (never CI failure).
-      if (activeProfiles.length === 0) {
-        notes.push('commands skipped: no active profile for this change (static gates only)');
-      } else if (allStaticOnly) {
-        notes.push(`commands skipped: profile staticOnly (${activeProfiles.join(', ')})`);
-      } else {
+      // C002 only when an active profile/area verify is expected to provide commands.
+      // Docs-only changes and explicitly staticOnly profiles are static gates only (never CI failure).
+      if (plannedCmds.length === 0) {
+        if (activeProfiles.length === 0) {
+          notes.push('commands skipped: no active profile for this change (static gates only)');
+        } else if (allStaticOnly) {
+          notes.push(`commands skipped: profile staticOnly (${activeProfiles.join(', ')})`);
+        } else {
+          findings.push(finding('C002', null, 'no commands configured or run for this change', null, ctx));
+        }
+      } else if (!allStaticOnly) {
         findings.push(finding('C002', null, 'no commands configured or run for this change', null, ctx));
       }
     }
@@ -2094,7 +2124,7 @@ export async function runCheck(opts) {
           ? 'PASS_STATIC_ONLY'
           : 'PASS';
   const verdictReason = verdict === 'FLAKY'
-    ? `passed only on rerun: ${flaky.map((f) => `${f.profile}.${f.key} (${f.codes.join(' -> ')})`).join(', ')}${manualTargets.length > 0 ? `; manual verification required: ${manualTargets.join(', ')}` : ''}`
+    ? `passed only on rerun: ${flaky.map((f) => `${cmdLabel(f)} (${f.codes.join(' -> ')})`).join(', ')}${manualTargets.length > 0 ? `; manual verification required: ${manualTargets.join(', ')}` : ''}`
     : verdict === 'UNVERIFIED'
       ? `manual verification required: ${manualTargets.join(', ')}`
       : verdict === 'PASS_STATIC_ONLY'
@@ -2119,7 +2149,7 @@ export async function runCheck(opts) {
 const VERDICT = (r) => r.verdict ?? (r.errors ? 'FAIL' : 'PASS');
 const NOT_VERIFIED = new Set(['PASS_STATIC_ONLY', 'UNVERIFIED', 'FLAKY']);
 const ranSummary = (ran = []) => {
-  const shown = ran.slice(0, 8).map((x) => `${x.profile}.${x.key}=${x.code}${x.flaky ? `(flaky, ${x.attempts} attempts)` : x.attempts > 1 ? `(${x.attempts} attempts)` : ''}`);
+  const shown = ran.slice(0, 8).map((x) => `${cmdLabel(x)}=${x.code}${x.flaky ? `(flaky, ${x.attempts} attempts)` : x.attempts > 1 ? `(${x.attempts} attempts)` : ''}`);
   return shown.join(' ') + (ran.length > shown.length ? ` +${ran.length - shown.length} more` : '');
 };
 

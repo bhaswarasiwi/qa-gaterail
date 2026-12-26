@@ -7,11 +7,12 @@ Core philosophy: an AI agent cannot reliably grade its own work, so gates are en
 
 - `README.md` — Overview, installation (`node engine/qa.mjs install --target <dir>`), verdicts & agent output, honest IDE support status, and known limits.
 - `CHANGELOG.md` — Release history and verified IDE status.
-- `package.json` — Package metadata (`npm test` runs `tests/qa.test.mjs`, `tests/adapters.test.mjs`, `tests/docs.test.mjs`, `tests/verdict.test.mjs`).
+- `package.json` — Package metadata (`npm test` runs `tests/qa.test.mjs`, `tests/adapters.test.mjs`, `tests/docs.test.mjs`, `tests/verdict.test.mjs`, `tests/ci-lint.test.mjs`).
 - `AGENTS.md` — Rules for AI agents modifying this repository.
-- `schema/qa.config.schema.json` — JSON Schema (draft 2020-12) for `qa.config.json` (`docs`, `flakes`, profile `staticOnly`).
-- `templates/` — Starter `qa.config.example.json`, `AGENTS.block.md`, GitHub Actions workflows (`qa-gate.workflow.yml`, `qa-gate-multi-ide.yml`), `CODEOWNERS.example`.
+- `schema/qa.config.schema.json` — JSON Schema (draft 2020-12) for `qa.config.json` (`docs`, `flakes`, profile `staticOnly`, area `verify`).
+- `templates/` — Starter `qa.config.example.json` (includes `ci` area + `verify`), `AGENTS.block.md`, GitHub Actions workflows (`qa-gate.workflow.yml`, `qa-gate-multi-ide.yml`), `ci-lint.mjs` (CI pre-flight linter), `CODEOWNERS.example`.
 - `docs/single-source.md` — Opt-in `docs` config: note frontmatter, index sync, canonical values, topic conflicts/supersede precedence, Q&A sheet, `docs lint|pack|qa`.
+- `docs/ci-preflight.md` — Area `verify` command, `CI001`–`CI007` linter rules, command classification, `pretest` build-guard spec, real-project registration, honest limits.
 - `docs/upgrade.md` — `0.2.0 → 0.3.0` one-time upgrade, `update` flow, and update-safety guarantees.
 - `scripts/run-evals.mjs` — Cross-OS eval fixture validator.
 
@@ -22,7 +23,7 @@ Core philosophy: an AI agent cannot reliably grade its own work, so gates are en
   - `mergeConfig`, `validateConfig` & `validateConfigWarnings` (`C001`, `C008`)
   - Context & routing (`resolveContext`, `route`, `LANGUAGE_ADAPTERS`, `PLATFORM_ADAPTERS`)
   - Static & test integrity gates (`gateTestIntegrity`, `gateDepsOnline`, `gateDesignTokens`, docs gates)
-  - `runCheck` (verdicts, conditional `C002`, flaky rerun protocol, `C006`)
+  - `runCheck` (verdicts, conditional `C002`, profile + area `verify` commands, flaky rerun protocol, `C006`)
   - Output contracts (`summaryLine`, `formatReport`, `formatCheck`)
   - Pre-tool & stop hook engine (`decidePreTool`, `hookPreFor`, `hookStopFor`)
   - `doctor`, `init`, `install`, `update`, `docs`, `main`
@@ -47,3 +48,4 @@ Core philosophy: an AI agent cannot reliably grade its own work, so gates are en
 - `tests/adapters.test.mjs` — 8 multi-IDE adapter contract, normalization, `AGENTS_BLOCK` sync/budget, and anti-drift tests.
 - `tests/docs.test.mjs` — 17 docs single-source tests (frontmatter arrays, note lint, `N001`–`N012` canonical + topic conflicts/supersede/Q&A, stale withholding, `docs pack`/`docs qa`, CLI exit code, `check` integration).
 - `tests/verdict.test.mjs` — 10 verdict, agent output, conditional `C002`, flaky rerun, and update-safety tests.
+- `tests/ci-lint.test.mjs` — 8 CI pre-flight tests: `.npmrc`/`pnpm-workspace.yaml` scanners, full/api test classification, workflow lint rules (`CI001`–`CI007`), area `verify` engine integration + dedupe + flaky + validation + `docs pack`.

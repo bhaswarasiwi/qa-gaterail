@@ -98,6 +98,7 @@ If probe 1 or 2 is not blocked, hooks are not wired up or the host payload diffe
 | Dependencies | `D001`–`D006` | Unapproved new deps, install scripts, lockfile churn, missing/young npm & PyPI packages, `npm audit` CVEs |
 | Design tokens | `F001`–`F004` | Literal hex/rgb/hsl colors, inline styles, arbitrary `px` outside token files |
 | Docs single source | `N001`–`N012` | Note IDs/owner/freshness/`verified_by` tests, index sync, canonical values copied or drifted, topic conflicts and supersede links (opt-in `docs`) |
+| CI pre-flight (opt-in template) | `CI001`–`CI007` | `.npmrc` build-allowlist invariant, `pnpm-workspace.yaml` allowlist shape, workflow `services:` runner, prior `pnpm -r build`/Postgres/`playwright install` for full/api tests, windows-leg warning |
 | Shell bypass | `B001` | `--no-verify`, `-n`, `core.hooksPath`, `HUSKY=0`, `bash -c`, force push, writes via `python`/`node`/`dd` |
 | Config & context | `C001`–`C008` | Invalid config, no commands run for an active profile (`C002`), inline `qa-ignore` (`C003`), drift (`C004`–`C007`), manual target (`C006`), unknown fields (`C008`) |
 | Command execution | `X001`–`X002` | Failing profile command (`X001`); flaky command that only passed on rerun (`X002`, opt-in `flakes.rerun`) |
@@ -111,7 +112,7 @@ Full rule catalog: [engine/qa.mjs](./engine/qa.mjs) (`RULES`).
 
 | Verdict | Meaning |
 |---|---|
-| `PASS` | Static gates passed, and at least one configured command ran and passed. |
+| `PASS` | Static gates passed, and at least one configured command (profile command or active area `verify`) ran and passed. |
 | `PASS_STATIC_ONLY` | Static gates passed but no command ran (`--run` not used, no active profile, all profiles `staticOnly`, or no commands configured on an unmapped/docs-only change). |
 | `FAIL` | At least one error (`X001`, static error, invalid config, ...). |
 | `FLAKY` | A command failed on the first attempt but passed every rerun (`X002`); evidence, not a clean pass. |
@@ -154,6 +155,30 @@ node .qa/qa.mjs docs qa --files apps/web/src/Header.tsx   # Q&A sheet; exit 1 if
 ```
 
 Details and frontmatter example: [docs/single-source.md](./docs/single-source.md).
+
+---
+
+### CI pre-flight (`area.verify`, opt-in)
+
+Areas accept an optional `verify` command string, run by `check --run` only when that area is active. Profile commands run first; identical commands are deduped; results appear as `<area>.verify=0` in `ran:`. No profile is required.
+
+```json
+"areas": {
+  "ci": {
+    "paths": [".github/workflows/**", ".npmrc", "pnpm-workspace.yaml"],
+    "verify": "node scripts/ci-lint.mjs"
+  }
+}
+```
+
+Copy the zero-dependency, offline template `templates/ci-lint.mjs` to `scripts/ci-lint.mjs` in your project to get:
+
+- `CI001`: `.npmrc`/`npmrc` must not assign `only-built-dependencies`, `onlyBuiltDependencies`, or `allowBuilds` (even `[]=`); comments are ignored. Keep allowlists in `pnpm-workspace.yaml`.
+- `CI002`: `pnpm-workspace.yaml` `allowBuilds` must be a map and `onlyBuiltDependencies` a list.
+- `CI003`: jobs with `services:` must run on Linux (matrix expanded); `CI004`/`CI005`/`CI006`: full or api pnpm tests need a prior `pnpm -r build`, a Postgres service, and a prior `playwright install`; `CI007` (warn): DB/Playwright suite on a windows leg. Infra-free filtered tests on non-api packages and `qa-gate check --run` are not treated as full tests.
+- The linter cannot emulate service-container networking or `apt --with-deps`; the Linux CI test job remains the integration proof. Pair it with a project-side `pretest` build guard where api tests import workspace `dist/` (`"pretest": "pnpm --filter @qa-audit/shared build"`).
+
+Rule table, command classification, test-build guard, and real-project registration: [docs/ci-preflight.md](./docs/ci-preflight.md).
 
 ---
 
@@ -201,6 +226,7 @@ qa-gate-kit/
 - **Online dependency checks (`D004`/`D005`):** Cover **npm** and **PyPI** only. Cargo and Go are checked via manifest/lockfile diff heuristics.
 - **Stop hook anti-loop:** Releases with a clear message when `stop_hook_active` / `continuationActive` is true and retries are exhausted or findings are stagnant (or on `USER_CANCELED` / `MAX_INVOCATIONS` / `ERROR` in Antigravity). CI still fails the PR.
 - **Flaky reruns are opt-in:** `flakes.rerun` defaults to `0`. With `rerun > 0`, a command must pass every rerun to be classified `FLAKY` (`X002`); otherwise it stays `FAIL` (`X001`). `FLAKY` is never silently reported as `PASS` in agent output.
+- **CI pre-flight linter is structural:** `templates/ci-lint.mjs` uses a YAML subset parser and textual `.npmrc` scan. It cannot emulate service-container networking, Docker, `playwright install --with-deps`, migrations/seeds, or browser launch; the ubuntu CI test job remains the integration proof.
 - **Schema `additionalProperties: true`:** Unknown keys in `qa.config.json` emit `C008` warnings rather than hard errors; `doctor` also warns about unknown config fields.
 - **No LLM judge:** All checks are deterministic.
 

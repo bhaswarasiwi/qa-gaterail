@@ -131,7 +131,7 @@ node .qa/qa.mjs docs qa --area fe --task QA-18c --budget 900   # exit 1 while a 
 
 - `check` runs `docs lint` on every invocation (including `--ci`), so stale/duplicated docs fail the gate like code findings.
 - `doctor` adds a `docs` row when `notesDir` or `canonical` is configured.
-- `docs pack` is deterministic and bounded: it selects `active`/`draft` notes whose `applies_to` matches the changed files (`+3`), whose `tags` match active areas (`+2`), or whose `tags` match `--task` (`+4`), sorted by score then `last_verified`; notes are added until `--budget` tokens (default 1200) is reached. It also lists the deduped commands of the active profiles. Stale, superseded and unresolved notes are withheld and summarized in `Decisions (Q&A)`; `docs qa` prints the full Q&A sheet (default budget also 1200).
+- `docs pack` is deterministic and bounded: it selects `active`/`draft` notes whose `applies_to` matches the changed files (`+3`), whose `tags` match active areas (`+2`), or whose `tags` match `--task` (`+4`), sorted by score then `last_verified`; notes are added until `--budget` tokens (default 1200) is reached. It also lists the deduped commands of the active profiles and active area `verify` commands (`<area>.verify`). Stale, superseded and unresolved notes are withheld and summarized in `Decisions (Q&A)`; `docs qa` prints the full Q&A sheet (default budget also 1200).
 
 ## 6. Rules
 

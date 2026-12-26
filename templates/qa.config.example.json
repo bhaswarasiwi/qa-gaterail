@@ -48,6 +48,14 @@
       ],
       "profile": "tests"
     },
+    "ci": {
+      "paths": [
+        ".github/workflows/**",
+        ".npmrc",
+        "pnpm-workspace.yaml"
+      ],
+      "verify": "node scripts/ci-lint.mjs"
+    },
     "deps": {
       "paths": [
         "**/package.json",
