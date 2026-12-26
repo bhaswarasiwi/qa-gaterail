@@ -3020,7 +3020,7 @@ export function cmdUpdate(cwd, argv = []) {
 }
 
 // ───────────────────────── CLI ─────────────────────────
-const VALUE_FLAGS = new Set(['base', 'files', 'cwd', 'id', 'target', 'report', 'deviation', 'risk', 'phase', 'mode', 'note', 'explain', 'ide', 'file', 'code', 'reason', 'owner', 'name', 'section', 'from', 'security', 'area', 'budget', 'task', 'title', 'status', 'summary', 'priority', 'done-at']);
+const VALUE_FLAGS = new Set(['base', 'files', 'cwd', 'id', 'target', 'report', 'deviation', 'risk', 'phase', 'mode', 'note', 'explain', 'ide', 'file', 'code', 'reason', 'owner', 'name', 'section', 'from', 'security', 'area', 'budget', 'task', 'wave', 'title', 'status', 'summary', 'priority', 'done-at']);
 
 function readRawConfig(cwd) {
   const text = readText(path.join(cwd, 'qa.config.json'));
@@ -3290,7 +3290,7 @@ const HELP = `qa-gate ${VERSION}
   docs lint [--verbose] [--json] | docs pack [--area a] [--task id] [--files a,b] [--budget tokens] [--json]
   docs qa [--area a] [--task id] [--files a,b] [--budget tokens] [--json]   (exit 1 if a topic is unresolved)
   waves show [--active] [--json] | waves lint [--json] | waves rotate [--dry-run] [--json]
-  waves add --id <id> --title "<text>" [--status s] [--priority n] [--summary "<text>"] | waves done --id <id> [--summary "<text>"] [--done-at YYYY-MM-DD]
+  waves add --id <id> --title "<text>" [--status s] [--priority n] [--summary "<text>"] | waves task-done --wave <waveId> --task <taskId> | waves done --id <id> [--summary "<text>"] [--done-at YYYY-MM-DD] (refuses unfinished tasks)
   init [--force] [--ide auto|none|id1,id2] | install --target <dir> [--ide auto|none|id1,id2] [--verbose] [--json]
   hook pre-tool | hook stop | hook pre-tool-opencode | hook stop-opencode | hook pre-tool-antigravity | hook stop-antigravity [--ide <id>]`;
 
@@ -3393,7 +3393,7 @@ export async function main(argv) {
           else out(`waves ${res.dryRun ? 'dry-run' : 'rotated'}: ${res.rotated.map((w) => w.id).join(', ')} -> ${res.changelog}`);
           return 0;
         }
-        if (sub === 'add' || sub === 'done') {
+        if (sub === 'add' || sub === 'done' || sub === 'task-done') {
           const loaded = loadWaves(cwd, cfg);
           if (!loaded.configured) { out('waves.file is not configured in qa.config.json'); return 1; }
           const abs = path.join(cwd, loaded.file);
@@ -3416,14 +3416,28 @@ export async function main(argv) {
             };
             if (data.waves.some((w) => w.id === entry.id)) { out(`wave "${entry.id}" already exists`); return 1; }
             data.waves.push(entry);
+          } else if (sub === 'task-done') {
+            if (!flags.wave || flags.wave === true || !flags.task || flags.task === true) {
+              out('usage: waves task-done --wave <waveId> --task <taskId>');
+              return 1;
+            }
+            const w = data.waves.find((x) => x.id === String(flags.wave));
+            if (!w) { out(`wave "${flags.wave}" not found`); return 1; }
+            const t = Array.isArray(w.tasks) ? w.tasks.find((x) => x.id === String(flags.task)) : null;
+            if (!t) { out(`task "${flags.task}" not found in wave "${flags.wave}"`); return 1; }
+            t.status = 'done';
           } else {
             if (!flags.id || flags.id === true) { out('usage: waves done --id <id> [--summary "<text>"] [--done-at YYYY-MM-DD]'); return 1; }
             const w = data.waves.find((x) => x.id === String(flags.id));
             if (!w) { out(`wave "${flags.id}" not found`); return 1; }
+            const unfinished = (Array.isArray(w.tasks) ? w.tasks : []).filter((t) => t?.status !== 'done');
+            if (unfinished.length) {
+              out(`waves done: wave "${flags.id}" has unfinished task(s): ${unfinished.map((t) => t?.id ?? '(no id)').join(', ')}. Mark each finished task with: node .qa/qa.mjs waves task-done --wave ${flags.id} --task <taskId>`);
+              return 1;
+            }
             w.status = 'done';
-            w.doneAt = typeof flags['done-at'] === 'string' ? flags['done-at'] : new Date().toISOString().slice(0, 10);
+            w.doneAt = typeof flags['done-at'] === 'string' ? flags['done-at'] : (w.doneAt ?? new Date().toISOString().slice(0, 10));
             if (typeof flags.summary === 'string') w.summary = flags.summary;
-            if (Array.isArray(w.tasks)) for (const t of w.tasks) t.status = 'done';
           }
           const errs = validateWavesData(data);
           if (errs.length) { out(`invalid waves.json: ${errs.join('; ')}`); return 1; }
@@ -3431,7 +3445,7 @@ export async function main(argv) {
           const tmp = `${abs}.tmp`;
           fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
           fs.renameSync(tmp, abs);
-          out(`waves ${sub}: ${flags.id}`);
+          out(sub === 'task-done' ? `waves task-done: ${flags.wave}/${flags.task}` : `waves ${sub}: ${flags.id}`);
           return 0;
         }
         const loaded = loadWaves(cwd, cfg);

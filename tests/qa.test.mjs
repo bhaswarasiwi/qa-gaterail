@@ -1477,3 +1477,88 @@ test('WAV-01..05: waves JSON validation, sliding-window rotation, verbatim user 
   assert.ok(qa.validateWavesData({ version: 1, waves: [{ id: 'A', title: 'x', status: 'active' }, { id: 'A', title: 'y', status: 'done' }] }).some((e) => e.includes('duplicate')));
   assert.equal(qa.doctor(cwd).find((r) => r.id === 'waves')?.status, 'ok');
 });
+
+test('WAV-06: waves done refuses unfinished tasks; task-done marks one task; rotation never changes statuses', async () => {
+  const cwd = mkRepo();
+  const cfgObj = JSON.parse(fs.readFileSync(path.join(cwd, 'qa.config.json'), 'utf8'));
+  cfgObj.waves = { file: 'docs/waves.json', changelog: 'CHANGELOG.md', keepDone: 1, maxDoneAgeDays: 14 };
+  put(cwd, 'qa.config.json', JSON.stringify(cfgObj, null, 2));
+  put(cwd, 'docs/waves.json', JSON.stringify({
+    version: 1,
+    waves: [
+      { id: 'W10', title: 'Old done', status: 'done', priority: 10, doneAt: '2026-11-01', tasks: [{ id: 'W10-1', title: 'a', status: 'done' }] },
+      { id: 'W11', title: 'Mixed wave', status: 'done', priority: 11, doneAt: '2026-12-24', tasks: [{ id: 'W11-1', title: 'done one', status: 'done' }, { id: 'W11-2', title: 'open one', status: 'open' }] },
+      { id: 'W12', title: 'Active wave', status: 'active', priority: 12, doneAt: null, tasks: [{ id: 'W12-1', title: 'active one', status: 'active' }] },
+    ],
+  }, null, 2));
+  const file = path.join(cwd, 'docs/waves.json');
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const raw0 = fs.readFileSync(file, 'utf8');
+
+  // Only fully done waves are eligible; blocked/missing task status and non-done waves are not.
+  assert.equal(qa.isWaveEligibleForRotation({ status: 'done', tasks: [] }), true);
+  assert.equal(qa.isWaveEligibleForRotation({ status: 'done', tasks: [{ id: 't', status: 'blocked' }] }), false);
+  assert.equal(qa.isWaveEligibleForRotation({ status: 'done', tasks: [{ id: 't' }] }), false);
+  assert.equal(qa.isWaveEligibleForRotation({ status: 'active', tasks: [{ id: 't', status: 'done' }] }), false);
+
+  const cli = async (argv) => {
+    const chunks = [];
+    const orig = process.stdout.write;
+    let code;
+    try {
+      process.stdout.write = (s) => { chunks.push(String(s)); return true; };
+      code = await qa.main(argv);
+    } finally {
+      process.stdout.write = orig;
+    }
+    return { code, out: chunks.join('') };
+  };
+
+  // `waves done` refuses waves with unfinished tasks and leaves the file byte-identical.
+  const r11 = await cli(['waves', 'done', '--id', 'W11', '--cwd', cwd]);
+  assert.equal(r11.code, 1);
+  assert.ok(r11.out.includes('W11-2'), r11.out);
+  const r12 = await cli(['waves', 'done', '--id', 'W12', '--cwd', cwd]);
+  assert.equal(r12.code, 1);
+  assert.ok(r12.out.includes('W12-1'), r12.out);
+  assert.equal(fs.readFileSync(file, 'utf8'), raw0, 'refused waves done must not modify waves.json');
+
+  // `waves task-done` marks exactly one task and never changes the wave status.
+  assert.equal((await cli(['waves', 'task-done', '--wave', '12', '--task', 'W12-1', '--cwd', cwd])).code, 1, 'wave id must match exactly');
+  assert.equal((await cli(['waves', 'task-done', '--wave', 'W12', '--task', 'nope', '--cwd', cwd])).code, 1);
+  assert.equal((await cli(['waves', 'task-done', '--wave', 'W12', '--task', 'W12-1', '--cwd', cwd])).code, 0);
+  let d = read();
+  assert.equal(d.waves.find((w) => w.id === 'W12').status, 'active');
+  assert.equal(d.waves.find((w) => w.id === 'W12').tasks[0].status, 'done');
+  assert.equal(d.waves.find((w) => w.id === 'W11').tasks[1].status, 'open');
+
+  // Rotation: W11 is done but has an open task → skipped and its task stays open; active W12 stays active.
+  const cfg = qa.loadConfig(cwd).cfg;
+  const now = new Date('2026-12-26T00:00:00Z');
+  assert.deepEqual(qa.rotateWaves(cwd, cfg, { dryRun: true, now }).rotated.map((w) => w.id), ['W10']);
+  assert.deepEqual(qa.rotateWaves(cwd, cfg, { now }).rotated.map((w) => w.id), ['W10']);
+  d = read();
+  const kept11 = d.waves.find((w) => w.id === 'W11');
+  assert.equal(kept11.status, 'done');
+  assert.deepEqual(kept11.tasks.map((t) => t.status), ['done', 'open']);
+  const kept12 = d.waves.find((w) => w.id === 'W12');
+  assert.equal(kept12.status, 'active');
+  assert.equal(kept12.tasks[0].status, 'done');
+  assert.equal((await cli(['waves', 'done', '--id', 'W11', '--cwd', cwd])).code, 1, 'still refused while W11-2 is open');
+
+  // Finishing the remaining task unlocks `waves done`; existing doneAt is preserved unless overridden.
+  assert.equal((await cli(['waves', 'task-done', '--wave', 'W11', '--task', 'W11-2', '--cwd', cwd])).code, 0);
+  assert.equal((await cli(['waves', 'done', '--id', 'W11', '--cwd', cwd])).code, 0);
+  d = read();
+  assert.equal(d.waves.find((w) => w.id === 'W11').status, 'done');
+  assert.equal(d.waves.find((w) => w.id === 'W11').doneAt, '2026-12-24');
+  assert.equal((await cli(['waves', 'done', '--id', 'W12', '--summary', 'Done and verified', '--done-at', '2026-12-26', '--cwd', cwd])).code, 0);
+  d = read();
+  assert.equal(d.waves.find((w) => w.id === 'W12').status, 'done');
+  assert.equal(d.waves.find((w) => w.id === 'W12').doneAt, '2026-12-26');
+  assert.equal(d.waves.find((w) => w.id === 'W12').summary, 'Done and verified');
+
+  // keepDone=1 now rotates older done W11 and keeps newest W12.
+  assert.deepEqual(qa.rotateWaves(cwd, cfg, { now }).rotated.map((w) => w.id), ['W11']);
+  assert.deepEqual(read().waves.map((w) => w.id), ['W12']);
+});

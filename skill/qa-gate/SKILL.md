@@ -27,7 +27,7 @@ Gates run via `node .qa/qa.mjs` at zero LLM cost. They exist because you cannot 
 If `docs.notesDir` is set: run `node .qa/qa.mjs docs pack` (or `docs qa`) once; read only its output, not the docs tree. Follow only the winner in "Decisions (Q&A)"; `UNRESOLVED`/`STALE`: stop and ask the human, never pick a note yourself. Never copy a canonical value (`docs.canonical`) into docs; link its source. `N001`–`N012` are gate-owned. Cite followed note ids/topics in the report.
 
 ## Waves JSON
-If `waves.file` is set: read `node .qa/qa.mjs waves show --active` instead of scanning long markdown wave logs. Update `waves.json` (`waves add`/`waves done`); never edit `CHANGELOG.md` for waves—`node .qa/qa.mjs waves rotate` appends completed stale waves (`W001`–`W003`). Preserve user-written note/wave text verbatim in the user's original language. Legacy `WAVES.md` repo: offer migration to `docs/waves.json` per `docs/waves.md`, preserving user details verbatim.
+If `waves.file` is set: read `node .qa/qa.mjs waves show --active` instead of scanning long wave logs. Update `waves.json` (`waves add`/`waves task-done`/`waves done`; `waves done` refuses unfinished tasks); never edit `CHANGELOG.md` for waves—`waves rotate` (manual only) appends only fully-done stale waves (`W001`–`W003`). Preserve user text verbatim in its original language. Legacy `WAVES.md`: offer migration per `docs/waves.md`, preserving user details verbatim.
 
 ## Verdicts: quote verbatim, never shorten to PASS
 - `PASS`: static gates + configured commands (profile + active area `verify`) ran and passed.
@@ -42,7 +42,7 @@ If `waves.file` is set: read `node .qa/qa.mjs waves show --active` instead of sc
 The scanners are heuristics. If a finding looks wrong, do not dodge it (split literals, rename, obfuscate). Report code, `file:line` and why. The human decides: `design.allow` and `secretAllow` are human-owned.
 
 ## References: load one each, only for the active area
-Active area `ref` (may be a project file), language, platform, and target (only when `verification` is not `local`). Read `references/context.md` once per task only if a context field is unclear. Never load a reference for an inactive area.
+Active area `ref` (may be a project file), language, platform, and target (only when `verification` is not `local`). Read `references/context.md` only if a context field is unclear. Never load a reference for an inactive area.
 
 ## Report: max 6 lines, in the human's language, codes verbatim
 - Areas changed; files touched. New dependencies or none.

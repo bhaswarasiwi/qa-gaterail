@@ -49,6 +49,7 @@
 - `doctor` repairs legacy `$CLAUDE_PROJECT_DIR` hook commands with a warning.
 
 ### Fixed
+- **Waves done/rotation safety:** `waves done --id <waveId>` no longer force-marks unfinished tasks `"done"`; it refuses (exit 1, file untouched) while any task is unfinished and lists the task ids. New `waves task-done --wave <waveId> --task <taskId>` marks a single finished task; `waves done` preserves an existing `doneAt` unless `--done-at` is passed. `waves rotate` remains manual-only and never changes statuses; `check`, `lint`, `doctor`, hooks, and `update` never rotate or mark done. Rotation still requires `wave.status === "done"` and every task `"done"` (missing status counts as unfinished).
 - `target` fallback inference from changed file extensions (`CTX-08`) plus `targetHint`.
 - Doc-only areas (`docs/**`, `**/*.md`) no longer inherit the root `package.json` language (`CTX-09`).
 - `orphanAreas` detects declared areas whose base paths do not exist (`CTX-10`).
