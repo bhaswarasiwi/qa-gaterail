@@ -182,6 +182,16 @@ Rule table, command classification, test-build guard, and real-project registrat
 
 ---
 
+### Project-owned standards (`profile.ref`) and updates
+
+Installed skill files (`.claude/skills/qa-gate/`, `.opencode/skills/qa-gate/`, `.agents/skills/qa-gate/`) are managed copies: `install` and `update` replace them from the kit (after backing them up to `.qa/run/backup-<ts>/`). Do not put project rules there; they will be lost on the next update.
+
+- `profiles.<name>.ref` accepts any path, including a project-owned standards file such as `docs/qa/frontend.md`. It survives `update`, and agents can find it without opening `qa.config.json`: `context --active --json` lists each active area's `ref`, `commands` keys, `gates`, `staticOnly`, and any `verify` command; `check` also prints `standards: <ref>` when a profile has findings.
+- Put other project-specific gate notes in `AGENTS.md` outside the `<!-- qa-gate:start -->`/`<!-- qa-gate:end -->` block; `update` only rewrites the managed block.
+- Built-in references stay generic: `references/frontend.md` documents the diff-aware `F001`–`F004` token rules and that contrast is controlled through tokens (`F001` blocks hex literals; no full WCAG contrast engine is bundled). `references/verify.md` notes that every active profile command runs on each `check --run`, so keep profiles fast and leave heavy workspace builds (`pnpm -r build`, shared before dependents) to CI or run them once unless the project deliberately keeps them in a profile.
+
+---
+
 ## IDE Support Status (Honest)
 
 | IDE | Real-Time Hooks | Rules / Skills | Verification Status |

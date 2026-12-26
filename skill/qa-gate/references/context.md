@@ -59,6 +59,12 @@ Do not load every reference, and never use a reference for an inactive area.
 Targets with `verification: manual` emit `C006` and verdict `UNVERIFIED`; name
 the manual check instead, and never report them as `PASS`.
 
+`context --active --json` shows each active area's `ref`, `commands` keys,
+`gates`, `staticOnly`, and any area `verify` command, so you do not need to read
+`qa.config.json` to route. `ref` may point to a project-owned standards file
+(for example `docs/qa/frontend.md`) outside the installed skill; project-owned
+files survive `qa-gate update`, while installed skill copies are replaced.
+
 ## Privacy
 
 Context never includes environment values, tokens, absolute paths, or user

@@ -615,6 +615,12 @@ export function resolveContext(cwd, { cfg, files = [], mode = 'worktree', base, 
     const language = a.language ?? detected.language;
     const target = detectAreaTarget(a, targetsById, files);
     const profile = a.profile ?? null;
+    const prof = profile ? conf.profiles?.[profile] : null;
+    const ref = typeof prof?.ref === 'string' && prof.ref ? prof.ref : null;
+    const cmdKeys = prof?.commands && typeof prof.commands === 'object' ? Object.keys(prof.commands) : [];
+    const gates = Array.isArray(prof?.gates) ? prof.gates : [];
+    const staticOnly = prof?.staticOnly === true;
+    const verify = typeof a.verify === 'string' && a.verify.trim() ? a.verify : null;
     const isActive = active ? active.has(id) : true;
     if (isActive) {
       if (a.language) {
@@ -638,6 +644,11 @@ export function resolveContext(cwd, { cfg, files = [], mode = 'worktree', base, 
       targetHint: target.hint ?? null,
       active: active ? active.has(id) : null,
       source: { language: a.language ? 'qa.config.json' : detected.source, target: target.source },
+      ...(ref ? { ref } : {}),
+      ...(cmdKeys.length ? { commands: cmdKeys } : {}),
+      ...(gates.length ? { gates } : {}),
+      ...(staticOnly ? { staticOnly: true } : {}),
+      ...(verify ? { verify } : {}),
     };
   });
 
@@ -676,7 +687,14 @@ export function resolveContext(cwd, { cfg, files = [], mode = 'worktree', base, 
 export function contextActiveJson(ctx) {
   const activeAreas = (ctx.areas ?? [])
     .filter((a) => a.active === true)
-    .map((a) => ({ id: a.id, language: a.language, profile: a.profile, target: a.target }));
+    .map((a) => ({
+      id: a.id, language: a.language, profile: a.profile, target: a.target,
+      ...(a.ref ? { ref: a.ref } : {}),
+      ...(a.commands?.length ? { commands: a.commands } : {}),
+      ...(a.gates?.length ? { gates: a.gates } : {}),
+      ...(a.staticOnly ? { staticOnly: true } : {}),
+      ...(a.verify ? { verify: a.verify } : {}),
+    }));
   const targetMap = new Map((ctx.targets ?? []).map((t) => [t.id, t]));
   const seen = new Set();
   const usedTargets = [];
@@ -703,7 +721,14 @@ export function contextFingerprint(ctx) {
     scope: ctx.scope,
     host: ctx.host,
     runner: ctx.runner,
-    areas: ctx.areas.map((a) => ({ id: a.id, language: a.language, profile: a.profile, target: a.target })),
+    areas: ctx.areas.map((a) => ({
+      id: a.id, language: a.language, profile: a.profile, target: a.target,
+      ...(a.ref ? { ref: a.ref } : {}),
+      ...(a.commands?.length ? { commands: a.commands } : {}),
+      ...(a.gates?.length ? { gates: a.gates } : {}),
+      ...(a.staticOnly ? { staticOnly: true } : {}),
+      ...(a.verify ? { verify: a.verify } : {}),
+    })),
     targets: ctx.targets,
   }));
 }

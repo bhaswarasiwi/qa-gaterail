@@ -1158,6 +1158,50 @@ test('CTX-08..11: target fallback, doc-only language, orphanAreas, and context -
   assert.ok(Array.isArray(active.targets));
 });
 
+test('CTX-12: active context exposes profile ref/commands/gates/staticOnly and area verify; bare areas stay compact', () => {
+  const cwd = mkRepo();
+  put(cwd, 'qa.config.json', JSON.stringify({
+    version: 1,
+    areas: {
+      fe: { paths: ['apps/web/**'], profile: 'fe-react' },
+      ci: { paths: ['.github/workflows/**'], verify: 'node scripts/ci-lint.mjs' },
+      docs: { paths: ['docs/**'], profile: 'static' },
+    },
+    profiles: {
+      'fe-react': { commands: { test: 'pnpm test', typecheck: 'tsc', build: 'pnpm -r build' }, gates: ['design-token-lint'], ref: 'docs/qa/frontend.md' },
+      static: { commands: { lint: 'echo ok' }, staticOnly: true, ref: 'docs/qa/static.md' },
+    },
+  }));
+  const r = qa.resolveContext(cwd, { files: ['apps/web/src/App.tsx', '.github/workflows/ci.yml', 'docs/a.md'], detectTools: false });
+  const active = qa.contextActiveJson(r.ctx);
+  const fe = active.areas.find((a) => a.id === 'fe');
+  assert.equal(fe.ref, 'docs/qa/frontend.md');
+  assert.deepEqual(fe.commands, ['test', 'typecheck', 'build']);
+  assert.deepEqual(fe.gates, ['design-token-lint']);
+  assert.equal(fe.staticOnly, undefined);
+  assert.equal(fe.verify, undefined);
+  const ci = active.areas.find((a) => a.id === 'ci');
+  assert.equal(ci.verify, 'node scripts/ci-lint.mjs');
+  assert.equal(ci.ref, undefined);
+  const docs = active.areas.find((a) => a.id === 'docs');
+  assert.equal(docs.staticOnly, true);
+  assert.equal(docs.ref, 'docs/qa/static.md');
+  assert.ok(qa.explainContextField(r.ctx, 'areas.fe.ref').includes('docs/qa/frontend.md'));
+  assert.equal(qa.contextActiveJson(r.ctx).areas.find((a) => a.id === 'fe').paths, undefined);
+  // Fingerprint changes when the active profile's standards file changes.
+  const before = qa.contextFingerprint(r.ctx);
+  const cfg2 = JSON.parse(fs.readFileSync(path.join(cwd, 'qa.config.json'), 'utf8'));
+  cfg2.profiles['fe-react'].ref = 'docs/qa/frontend-v2.md';
+  put(cwd, 'qa.config.json', JSON.stringify(cfg2));
+  const r2 = qa.resolveContext(cwd, { files: ['apps/web/src/App.tsx', '.github/workflows/ci.yml', 'docs/a.md'], detectTools: false });
+  assert.notEqual(qa.contextFingerprint(r2.ctx), before);
+
+  const bare = qa.contextActiveJson(qa.resolveContext(cwd, {
+    cfg: qa.mergeConfig({ version: 1, areas: { x: { paths: ['x/**'] } } }), files: ['x/a.ts'], detectTools: false,
+  }).ctx);
+  assert.deepEqual(Object.keys(bare.areas[0]).sort(), ['id', 'language', 'profile', 'target']);
+});
+
 test('CHK-01..04/DOC-01..02/INS-01..03/FMT-01: artifacts, grouping, C002 CI, C003, evals exclusion, doctor repair', async () => {
   const cwd = mkRepo();
   put(cwd, 'apps/api/src/plan.ts', `const k="${'AKIA' + 'ABCDEFGHIJKLMNOP'}";\n`);

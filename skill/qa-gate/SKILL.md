@@ -8,7 +8,7 @@ description: Run QA gates before any code change is called done: bug fix, featur
 Gates run via `node .qa/qa.mjs` at zero LLM cost. They exist because you cannot grade your own work reliably. Treat the verdict as binding, except for the false-positive protocol below.
 
 ## Loop
-1. Orient once per task: `node .qa/qa.mjs context --active --json` (use `context --json` only to debug detection). Work only inside the reported `scope`/`area`. If a value is `unknown`, or you see `C005`/`C007`, stop and ask. Guessing a language, target or permission causes wrong-environment passes.
+1. Orient once per task: `node .qa/qa.mjs context --active --json` (use `context --json` only to debug detection); load each active area's `ref` (project standards) if set. Work only inside the reported `scope`/`area`. If a value is `unknown`, or you see `C005`/`C007`, stop and ask. Guessing a language, target or permission causes wrong-environment passes.
 2. Fixing a bug or touching tests: read `references/verify.md` first.
 3. Edit.
 4. Verify: `node .qa/qa.mjs check --run`. Output: `qa-gate: <VERDICT> errors= warnings= ran=`, `ran:` (commands, exit codes), `not verified:` (why). Area `verify` (e.g. `ci.verify`) is a pre-flight check: fix the named file, don't rerun. Fix each error's cause; `explain <CODE>` only if unclear. After 3 attempts or the same findings twice, stop and report.
@@ -42,7 +42,7 @@ If `waves.file` is set: read `node .qa/qa.mjs waves show --active` instead of sc
 The scanners are heuristics. If a finding looks wrong, do not dodge it (split literals, rename, obfuscate). Report code, `file:line` and why. The human decides: `design.allow` and `secretAllow` are human-owned.
 
 ## References: load one each, only for the active area
-Profile (`backend.md` or `frontend.md`), language, platform, and target (only when `verification` is not `local`). Read `references/context.md` once per task only if a context field is unclear. Never load a reference for an inactive area.
+Active area `ref` (may be a project file), language, platform, and target (only when `verification` is not `local`). Read `references/context.md` once per task only if a context field is unclear. Never load a reference for an inactive area.
 
 ## Report: max 6 lines, in the human's language, codes verbatim
 - Areas changed; files touched. New dependencies or none.

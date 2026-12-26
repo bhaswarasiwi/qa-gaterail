@@ -13,7 +13,7 @@ Core philosophy: an AI agent cannot reliably grade its own work, so gates are en
 - `templates/` — Starter `qa.config.example.json` (includes `ci` area + `verify`), `AGENTS.block.md`, GitHub Actions workflows (`qa-gate.workflow.yml`, `qa-gate-multi-ide.yml`), `ci-lint.mjs` (CI pre-flight linter), `CODEOWNERS.example`.
 - `docs/single-source.md` — Opt-in `docs` config: note frontmatter, index sync, canonical values, topic conflicts/supersede precedence, Q&A sheet, `docs lint|pack|qa`.
 - `docs/ci-preflight.md` — Area `verify` command, `CI001`–`CI007` linter rules, command classification, `pretest` build-guard spec, real-project registration, honest limits.
-- `docs/upgrade.md` — `0.2.0 → 0.3.0` one-time upgrade, `update` flow, and update-safety guarantees.
+- `docs/upgrade.md` — `0.2.0 → 0.3.0` one-time upgrade, `update` flow, and update-safety guarantees (installed skill dirs are replaced; keep project standards in project-owned `profile.ref` files or `AGENTS.md` outside managed markers).
 - `scripts/run-evals.mjs` — Cross-OS eval fixture validator.
 
 ## Engine (`engine/`)
@@ -21,7 +21,7 @@ Core philosophy: an AI agent cannot reliably grade its own work, so gates are en
 - `engine/qa.mjs` — Core CLI & deterministic gate engine (~3,000 lines). Key sections:
   - `RULES` & `DEFAULT_CONFIG` (includes `X001`–`X002`, `N001`–`N012`, `flakes`, `docs`)
   - `mergeConfig`, `validateConfig` & `validateConfigWarnings` (`C001`, `C008`)
-  - Context & routing (`resolveContext`, `route`, `LANGUAGE_ADAPTERS`, `PLATFORM_ADAPTERS`)
+  - `Context & routing` (`resolveContext`, `contextActiveJson` exposing active area `ref`/`commands`/`gates`/`staticOnly`/`verify`, `route`, `LANGUAGE_ADAPTERS`, `PLATFORM_ADAPTERS`)
   - Static & test integrity gates (`gateTestIntegrity`, `gateDepsOnline`, `gateDesignTokens`, docs gates)
   - `runCheck` (verdicts, conditional `C002`, profile + area `verify` commands, flaky rerun protocol, `C006`)
   - Output contracts (`summaryLine`, `formatReport`, `formatCheck`)
@@ -44,7 +44,7 @@ Core philosophy: an AI agent cannot reliably grade its own work, so gates are en
 
 ## Tests (`tests/`)
 
-- `tests/qa.test.mjs` — 89 core engine, hook bypass (`HK-01`..`HK-06`), context (`CTX-01`..`CTX-11`), format/artifact, and regression tests.
+- `tests/qa.test.mjs` — 90 core engine, hook bypass (`HK-01`..`HK-06`), context (`CTX-01`..`CTX-12`), format/artifact, and regression tests.
 - `tests/adapters.test.mjs` — 8 multi-IDE adapter contract, normalization, `AGENTS_BLOCK` sync/budget, and anti-drift tests.
 - `tests/docs.test.mjs` — 17 docs single-source tests (frontmatter arrays, note lint, `N001`–`N012` canonical + topic conflicts/supersede/Q&A, stale withholding, `docs pack`/`docs qa`, CLI exit code, `check` integration).
 - `tests/verdict.test.mjs` — 10 verdict, agent output, conditional `C002`, flaky rerun, and update-safety tests.
