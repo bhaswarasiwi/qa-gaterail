@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+### Fixed
+- **`update` commits no longer deadlock:** a worktree change to `.qa/qa.mjs`, `.qa/.version`, or `.qa/adapters/**` is now `P003` (`warn`) when `.qa/.version.engineHash` matches the current engine — provably written by the human-only `update`/`install` CLI. A tampered engine cannot fake the hash (writing `.qa/.version` is itself blocked), so mismatches stay hard `P001` errors, in CI and worktree.
+- **Installed skill dirs are protected by default** (`.claude|.agents|.opencode/skills/qa-gate/**`): agents cannot edit the checker's own skill text, and `update`-written skill changes no longer surface as `S001` once the scope allow-list is rewritten.
+
 ## 0.4.0
 
 ### Fixed

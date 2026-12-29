@@ -1634,3 +1634,41 @@ test('SADD-01: scope add appends/dedupes only, never removes; set/clear stay hum
   const allowAdd = qa.decidePreTool({ tool_name: 'Bash', tool_input: { command: 'node .qa/qa.mjs scope add docs/**' } }, { cfg, scope: null, cwd });
   assert.equal(allowAdd, null, 'scope add must be agent-allowed');
 });
+
+// ───────── 0.4.1: engine-update consistency + protected skill dirs ─────────
+test('ENG-01: worktree engine change consistent with .qa/.version is P003; tamper or stale hash stays P001', async () => {
+  const cwd = mkRepo();
+  put(cwd, '.qa/scope.json', JSON.stringify({ allow: ['apps/api/**'] }));
+  put(cwd, '.qa/qa.mjs', '// tampered, hash does not match .qa/.version\n');
+  const rTamper = await check(cwd);
+  assert.equal(rTamper.findings.find((f) => f.code === 'P001' && f.path === '.qa/qa.mjs')?.sev, 'error');
+  assert.ok(rTamper.findings.some((f) => f.code === 'P001' && f.path === '.qa/qa.mjs'));
+
+  // A legitimate CLI update: engine content and .version written together.
+  put(cwd, '.qa/qa.mjs', '// new engine\n');
+  qa.writeVersionFile(cwd, { kitVersion: '0.4.1', adapters: ['claude-code'] });
+  put(cwd, '.qa/adapters/interface.mjs', '// new adapter file\n');
+  const rOk = await check(cwd);
+  assert.ok(!rOk.findings.some((f) => f.code === 'P001' && f.path.startsWith('.qa/')), `CLI-consistent update must not be P001: ${JSON.stringify(rOk.findings.filter((f) => f.code.startsWith('P')))}`);
+  assert.ok(rOk.findings.some((f) => f.code === 'P003' && f.path === '.qa/qa.mjs'));
+});
+
+test('SKD-01: installed qa-gate skill dirs are protected (agent edit denied, CLI update needs no per-file scope)', async () => {
+  const cwd = mkRepo();
+  const { cfg } = qa.loadConfig(cwd);
+  for (const g of ['.claude/skills/qa-gate/SKILL.md', '.agents/skills/qa-gate/references/x.md', '.opencode/skills/qa-gate/SKILL.md']) {
+    assert.ok(qa.isProtectedPath(g, cfg), `${g} must be protected`);
+    const d = qa.decidePreTool({ tool_name: 'Edit', tool_input: { file_path: path.join(cwd, g), old_string: 'a', new_string: 'b' } }, { cfg, scope: { allow: ['**'] }, cwd });
+    assert.ok(d, `agent must be denied editing ${g}`);
+  }
+  put(cwd, '.qa/scope.json', JSON.stringify({ allow: ['apps/api/**'] }));
+  put(cwd, '.claude/skills/qa-gate/SKILL.md', '# updated by CLI\n');
+  const r = await check(cwd, {});
+  assert.equal(r.findings.find((f) => f.code === 'P001' && f.path === '.claude/skills/qa-gate/SKILL.md'), undefined, 'CLI-written skill dir must not be P001 in worktree');
+  assert.equal(r.findings.find((f) => f.code === 'P003' && f.path === '.claude/skills/qa-gate/SKILL.md')?.sev, 'warn');
+  assert.ok(!r.findings.some((f) => f.code === 'S001' && f.path === '.claude/skills/qa-gate/SKILL.md'), 'skill dir must never be S001 in worktree');
+  // CI still treats it as a hard protected change without the gate-change label.
+  sh(cwd, 'add', '-A'); sh(cwd, 'commit', '-q', '-m', 'skill update');
+  const rc = await qa.runCheck({ cwd, mode: 'ci', base: 'main' });
+  assert.equal(rc.findings.find((f) => f.code === 'P001' && f.path === '.claude/skills/qa-gate/SKILL.md')?.sev, 'error');
+});

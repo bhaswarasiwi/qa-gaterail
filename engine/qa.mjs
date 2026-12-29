@@ -14,7 +14,7 @@ import { AGENTS_BLOCK, MARK_START, MARK_END } from './adapters/interface.mjs';
 import { claudeCodeAdapter, HOOKS, WORKFLOW, WORKFLOW_V020_HASH, mergeSettings } from './adapters/claude-code.mjs';
 import { IDE_ADAPTERS, detectIdes, resolveIdeSelection, adapterProtectedGlobs } from './adapters/detect.mjs';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.4.1';
 const RUN_DIR = '.qa/run';
 
 /** @deprecated Import from './adapters/interface.mjs' or './adapters/claude-code.mjs'. Removed in 0.4.0. */
@@ -129,6 +129,7 @@ export const DEFAULT_CONFIG = {
   protected: [
     'qa.config.json', '.qa/qa.mjs', '.qa/.version', '.qa/adapters/**',
     '.github/workflows/**', ...adapterProtectedGlobs(),
+    '.claude/skills/qa-gate/**', '.agents/skills/qa-gate/**', '.opencode/skills/qa-gate/**',
     'CODEOWNERS', '.github/CODEOWNERS',
   ],
   protectedAllow: [],
@@ -870,9 +871,17 @@ export function gateProtected(files, cfg, ctx) {
   for (const f of files) {
     for (const p of new Set([f.path, f.old].filter(Boolean))) {
       if (!isProtectedPath(p, cfg)) continue;
-      const isHumanEditable = p === 'qa.config.json' || p === '.qa/scope.json' || p === '.qa/task.json';
-      if (isWorktree && isHumanEditable) {
-        out.push(finding('P003', p, 'uncommitted config change; commit it or revert', null, ctx));
+      const isHumanEditable = p === 'qa.config.json' || p === '.qa/scope.json' || p === '.qa/task.json'
+        // Skill dirs are pure CLI install artifacts (like qa.config.json's waiver output): a
+        // worktree diff means update/install wrote them; agents are denied writing them at the
+        // tool level, and CI still fails unreviewed changes.
+        || matchAny(p, CLI_SKILL_PATHS, true);
+      // A CLI-written engine update is provable: .qa/.version.engineHash must match the current
+      // .qa/qa.mjs. Consistency excuses the whole update batch; a tampered engine cannot fake it
+      // (writing .qa/.version is itself blocked), so mismatches stay hard P001 errors.
+      const cliUpdate = isWorktree && matchAny(p, CLI_ENGINE_PATHS, true) && engineUpdateConsistent(ctx.cwd);
+      if (isWorktree && (isHumanEditable || cliUpdate)) {
+        out.push(finding('P003', p, isHumanEditable ? 'uncommitted config change; commit it or revert' : 'matches .qa/.version engineHash (human CLI update); commit or revert', null, ctx));
       } else {
         out.push(finding('P001', p, 'protected path', null, ctx));
       }
@@ -880,6 +889,16 @@ export function gateProtected(files, cfg, ctx) {
     }
   }
   return out;
+}
+
+const CLI_ENGINE_PATHS = ['.qa/qa.mjs', '.qa/.version', '.qa/adapters/**'];
+const CLI_SKILL_PATHS = ['.claude/skills/qa-gate/**', '.agents/skills/qa-gate/**', '.opencode/skills/qa-gate/**'];
+export function engineUpdateConsistent(cwd) {
+  if (!cwd) return false;
+  const ver = readVersionFile(cwd);
+  if (!ver?.engineHash) return false;
+  const engine = readText(path.join(cwd, '.qa/qa.mjs'));
+  return engine != null && sha1(engine) === ver.engineHash;
 }
 
 export function loadScope(cwd, { baseRef } = {}) {
@@ -903,6 +922,9 @@ export function gateScope(files, cfg, ctx, scope, routed) {
       // Gate control files are how a human grants scope/config/task; they can never be listed
       // in a scope allow-list, so S001 on them would deadlock every prescribed human fix.
       if (GATE_CONTROL_FILES.has(f.path)) continue;
+      // CLI install artifacts (skill dirs, consistent engine batch) are human/update-owned;
+      // scope never applies to them in a worktree — protected handling covers them.
+      if (matchAny(f.path, CLI_SKILL_PATHS, true) || (matchAny(f.path, CLI_ENGINE_PATHS, true) && engineUpdateConsistent(ctx.cwd))) continue;
       // An intentional control-plane change (QA_GATE_CHANGE=1) also excuses pending protected
       // path edits from scope; tool-level protections still deny agents from making them.
       if (ctx.gateChange && isProtectedPath(f.path, cfg)) continue;
@@ -1991,7 +2013,7 @@ export async function runCheck(opts) {
   // QA_GATE_CHANGE=1 marks an intentional control-plane change. It only ever DOWNGRADES
   // severities (P001->warn, S001 on protected paths skipped), so the only way to use it is to
   // be committing changes the tool-level hooks already denied to agents — i.e. a human.
-  const ctx = { ci, gateChange: process.env.QA_GATE_CHANGE === '1', online };
+  const ctx = { ci, gateChange: process.env.QA_GATE_CHANGE === '1', online, cwd };
   const findings = [];
   const timings = {};
   const timed = (name, fn) => { const s = performance.now(); const r = fn(); timings[name] = Math.round((performance.now() - s) * 10) / 10; return r; };
