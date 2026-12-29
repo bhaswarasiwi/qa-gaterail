@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.3.0 (Unreleased)
+## 0.4.0
+
+### Fixed
+- **Control-file S001 deadlock:** `.qa/task.json` and `qa.config.json` (like `.qa/scope.json` before) are no longer flagged `S001` outside-task-scope. They are gate control files that can never be listed in an allow-list, so the documented human fixes (`task set`, `config allow-*`) previously created new blocking errors and deadlocked `git commit`.
+- **Human commit of intentional protected changes:** `QA_GATE_CHANGE=1` now also works outside CI (worktree check, e.g. from a git pre-commit hook). It only downgrades severities: `P001`→`warn`, and pending protected-path files are excused from `S001`. Agents cannot set it for the pre-tool hook (hook env is separate) and still cannot edit protected paths, so this is a human escape hatch, not a bypass.
+
+### Added
+- **`scope add <globs...>`** — additive-only scope widening (appends, dedupes, never removes/reorders). Safe to expose to agents through the host's normal command confirmation, replacing a full human CLI round-trip for the common "one more path needed" loop. `scope set`/`clear` remain human-only. SKILL.md, `context.md`, and the AGENTS block template document it.
+
+## 0.3.0
 
 ### Breaking
 - **Default CLI output is now `agent` mode** on non-TTY stdout (`check`, `doctor`, `install`). `check` now prints a verdict line (`qa-gate: <VERDICT> errors= warnings= [ran=]`), optional `ran:` / `not verified:` lines, and `details: .qa/run/last-check.txt` when findings exist. Use `--verbose` for full output or `--json` for machine-readable output.

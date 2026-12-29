@@ -199,11 +199,15 @@ test('gate-change label downgrades P001 to warn (CI only)', async () => {
   try { assert.equal((await qa.runCheck({ cwd, mode: 'ci', base: 'main' })).findings.find((f) => f.code === 'P001').sev, 'warn'); } finally { delete process.env.QA_GATE_CHANGE; }
 });
 
-test('gate-change label has no effect outside CI', async () => {
+test('gate-change: worktree demotes non-core P001 but never excuses a tampered engine file', async () => {
   const cwd = mkRepo();
   put(cwd, '.qa/qa.mjs', '// tampered\n');
   process.env.QA_GATE_CHANGE = '1';
-  try { assert.equal((await check(cwd)).findings.find((f) => f.code === 'P001').sev, 'error'); } finally { delete process.env.QA_GATE_CHANGE; }
+  try {
+    assert.equal((await check(cwd)).findings.find((f) => f.code === 'P001').sev, 'error');
+    put(cwd, '.github/workflows/security.yml', 'name: sec\non: push\njobs: {}\n');
+    assert.equal((await check(cwd)).findings.find((f) => f.code === 'P001' && f.path === '.github/workflows/security.yml')?.sev, 'warn');
+  } finally { delete process.env.QA_GATE_CHANGE; }
 });
 
 test('commands run only after static gates pass; failures give bounded digest + log', async () => {
@@ -1561,4 +1565,72 @@ test('WAV-06: waves done refuses unfinished tasks; task-done marks one task; rot
   // keepDone=1 now rotates older done W11 and keeps newest W12.
   assert.deepEqual(qa.rotateWaves(cwd, cfg, { now }).rotated.map((w) => w.id), ['W11']);
   assert.deepEqual(read().waves.map((w) => w.id), ['W12']);
+});
+
+// ───────── 0.4.0: control-file S001 exemption, QA_GATE_CHANGE, scope add ─────────
+test('CTL-01: gate control files (.qa/task.json, qa.config.json) never produce S001', async () => {
+  const cwd = mkRepo();
+  put(cwd, '.qa/scope.json', JSON.stringify({ allow: ['apps/api/**'] }));
+  put(cwd, '.qa/task.json', JSON.stringify({ id: 'SEC-21', phase: 'implement' }));
+  put(cwd, 'qa.config.json', JSON.stringify({ version: 1, areas: {}, profiles: {} }));
+  put(cwd, 'apps/web/src/Extra.tsx', 'export const E = () => null;\n'); // genuinely out of scope
+  const r = await check(cwd);
+  const s001 = r.findings.filter((f) => f.code === 'S001').map((f) => f.path);
+  assert.ok(!s001.includes('.qa/task.json'), `task.json must not be S001: ${JSON.stringify(s001)}`);
+  assert.ok(!s001.includes('qa.config.json'), `qa.config.json must not be S001: ${JSON.stringify(s001)}`);
+  assert.ok(s001.includes('apps/web/src/Extra.tsx'), 'real out-of-scope file must still be S001');
+});
+
+test('GC-01: QA_GATE_CHANGE=1 downgrades P001 and excuses protected files from S001 in worktree', async () => {
+  const cwd = mkRepo();
+  put(cwd, '.qa/scope.json', JSON.stringify({ allow: ['apps/api/**'] }));
+  put(cwd, '.github/workflows/security.yml', 'name: sec\non: push\njobs: {}\n');
+  put(cwd, 'apps/web/src/Extra.tsx', 'export const E = () => null;\n');
+  const prev = process.env.QA_GATE_CHANGE;
+  try {
+    const before = await check(cwd);
+    assert.equal(before.findings.find((f) => f.code === 'P001' && f.path === '.github/workflows/security.yml')?.sev, 'error');
+    assert.ok(codes(before).filter((c) => c === 'S001').length >= 2); // security.yml + Extra.tsx
+
+    process.env.QA_GATE_CHANGE = '1';
+    const during = await check(cwd);
+    assert.equal(during.findings.find((f) => f.code === 'P001')?.sev, 'warn', 'P001 must downgrade to warn');
+    const s001 = during.findings.filter((f) => f.code === 'S001').map((f) => f.path);
+    assert.ok(!s001.includes('.github/workflows/security.yml'), 'protected pending file excused from S001');
+    assert.ok(s001.includes('apps/web/src/Extra.tsx'), 'ordinary out-of-scope file must still be S001 under gate change');
+  } finally {
+    if (prev === undefined) delete process.env.QA_GATE_CHANGE;
+    else process.env.QA_GATE_CHANGE = prev;
+  }
+});
+
+test('SADD-01: scope add appends/dedupes only, never removes; set/clear stay human-only for agents', async () => {
+  const cwd = mkRepo();
+  const cli = async (argv) => {
+    const chunks = [];
+    const orig = process.stdout.write;
+    let code;
+    try {
+      process.stdout.write = (s) => { chunks.push(String(s)); return true; };
+      code = await qa.main(argv);
+    } finally { process.stdout.write = orig; }
+    return { code, out: chunks.join('') };
+  };
+  const read = () => JSON.parse(fs.readFileSync(path.join(cwd, '.qa/scope.json'), 'utf8'));
+
+  await cli(['scope', 'set', 'apps/api/**', '--cwd', cwd]);
+  assert.equal(read().allow.length, 1);
+  const r1 = await cli(['scope', 'add', 'docs/**', 'apps/api/**', '--cwd', cwd]);
+  assert.equal(r1.code, 0);
+  assert.deepEqual(read().allow, ['apps/api/**', 'docs/**'], 'additive append with dedupe, original order kept');
+  const r2 = await cli(['scope', 'add', 'docs/**', '--cwd', cwd]);
+  assert.equal(r2.code, 0);
+  assert.ok(r2.out.includes('unchanged'), r2.out);
+  assert.deepEqual(read().allow, ['apps/api/**', 'docs/**']);
+
+  const { cfg } = qa.loadConfig(cwd);
+  const denySet = qa.decidePreTool({ tool_name: 'Bash', tool_input: { command: 'node .qa/qa.mjs scope set apps/**' } }, { cfg, scope: null, cwd });
+  assert.ok(denySet, 'scope set must remain human-only');
+  const allowAdd = qa.decidePreTool({ tool_name: 'Bash', tool_input: { command: 'node .qa/qa.mjs scope add docs/**' } }, { cfg, scope: null, cwd });
+  assert.equal(allowAdd, null, 'scope add must be agent-allowed');
 });

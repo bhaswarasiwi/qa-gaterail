@@ -15,7 +15,7 @@ Gates run via `node .qa/qa.mjs` at zero LLM cost. They exist because you cannot 
 5. Report (below). Never say "done" without `qa-gate: PASS` from this turn; other verdicts are not a clean pass — report them as-is.
 
 ## Hard rules, and why
-- Never edit protected paths (qa.config.json, .qa/, CI workflows, .claude/settings*, CODEOWNERS) or `.qa/scope.json`/`.qa/task.json`: never write the checker's policy.
+- Never edit protected paths (qa.config.json, .qa/**, CI workflows, .claude/settings*, CODEOWNERS): never write the checker's policy. Exception: `node .qa/qa.mjs scope add <globs...>` — append-only scope widening for the current task.
 - Never delete, skip, `.only` or weaken a test, or lower a threshold: a green run you manufactured proves nothing.
 - Add a dependency only if needed, confirm it exists, name it: invented packages are a supply-chain attack path.
 - Never commit secrets or .env. Never use `--no-verify`, `core.hooksPath` or env switches that skip hooks.

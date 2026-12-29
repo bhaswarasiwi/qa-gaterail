@@ -65,3 +65,43 @@ node .qa/qa.mjs config remove-allow --section design --file apps/web/x.tsx --cod
 - Manual edits are error-prone (JSON syntax, schema drift).
 - The CLI validates before writing atomically, saves a backup at `.qa/run/qa.config.json.bak`, and appends an audit trail to `.qa/run/allow-audit.jsonl`.
 - `check` treats uncommitted config changes in the worktree as `P003` (`warn`), not `P001` (`error`), so you can verify before committing—though you should commit soon to avoid confusion in multi-agent sessions.
+
+## Widening task scope
+
+`scope set` / `scope clear` replace the allow-list and stay human-only:
+
+```bash
+node .qa/qa.mjs scope set apps/** packages/** docs/** render.yaml
+```
+
+Agents may only widen **additively** — `scope add` appends new globs, dedupes,
+never removes or reorders — so it is safe to grant in the agent's permission
+prompt:
+
+```bash
+node .qa/qa.mjs scope add .env.example package.json
+```
+
+`scope add` is the cheap path out of `S001`. Keep it narrow: add only the paths
+the current task genuinely needs, and let `scope set` reset the list per task.
+Control files (`.qa/task.json`, `.qa/scope.json`, `qa.config.json`) are never
+`S001` themselves — otherwise the documented fix would create a new blocker.
+
+## Committing an intentional protected-path change
+
+Protected paths (CI workflows, `.github/workflows/**`, `.qa/qa.mjs`) cannot be
+edited by the agent. When **you** intentionally stage such a change, the
+pre-commit hook would still fail `P001` — that is the deadlock. Declare the
+intent from your own terminal:
+
+```bash
+git add .github/workflows/security.yml
+QA_GATE_CHANGE=1 git commit -m "chore(ci): add SBOM job to security workflow"
+```
+
+`QA_GATE_CHANGE=1` only lowers severities (`P001` → `warn`, protected paths
+exempt from `S001`); it never turns a failure into a pass. It cannot bypass the
+engine's own file: `.qa/qa.mjs`, `qa.config.json` and `.claude/settings*.json`
+stay `error` in a worktree even with the flag, and CI still enforces them.
+The flag is also meaningful in CI on gate-change PRs (label/workflow input),
+where human review is the source of trust.
