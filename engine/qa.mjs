@@ -14,7 +14,7 @@ import { AGENTS_BLOCK, MARK_START, MARK_END } from './adapters/interface.mjs';
 import { claudeCodeAdapter, HOOKS, WORKFLOW, WORKFLOW_V020_HASH, mergeSettings } from './adapters/claude-code.mjs';
 import { IDE_ADAPTERS, detectIdes, resolveIdeSelection, adapterProtectedGlobs } from './adapters/detect.mjs';
 
-export const VERSION = '0.4.1';
+export const VERSION = '0.4.2';
 const RUN_DIR = '.qa/run';
 
 /** @deprecated Import from './adapters/interface.mjs' or './adapters/claude-code.mjs'. Removed in 0.4.0. */
@@ -872,10 +872,10 @@ export function gateProtected(files, cfg, ctx) {
     for (const p of new Set([f.path, f.old].filter(Boolean))) {
       if (!isProtectedPath(p, cfg)) continue;
       const isHumanEditable = p === 'qa.config.json' || p === '.qa/scope.json' || p === '.qa/task.json'
-        // Skill dirs are pure CLI install artifacts (like qa.config.json's waiver output): a
-        // worktree diff means update/install wrote them; agents are denied writing them at the
-        // tool level, and CI still fails unreviewed changes.
-        || matchAny(p, CLI_SKILL_PATHS, true);
+        // Skill dirs and adapter policy files are pure CLI install artifacts (like qa.config.json's
+        // waiver output): a worktree diff means update/install wrote them; agents are denied writing
+        // them at the tool level, and CI still fails unreviewed changes.
+        || matchAny(p, CLI_SKILL_PATHS, true) || matchAny(p, CLI_ADAPTER_PATHS, true);
       // A CLI-written engine update is provable: .qa/.version.engineHash must match the current
       // .qa/qa.mjs. Consistency excuses the whole update batch; a tampered engine cannot fake it
       // (writing .qa/.version is itself blocked), so mismatches stay hard P001 errors.
@@ -893,6 +893,9 @@ export function gateProtected(files, cfg, ctx) {
 
 const CLI_ENGINE_PATHS = ['.qa/qa.mjs', '.qa/.version', '.qa/adapters/**'];
 const CLI_SKILL_PATHS = ['.claude/skills/qa-gate/**', '.agents/skills/qa-gate/**', '.opencode/skills/qa-gate/**'];
+// Adapter policy files rewritten by update/install (protected via adapterProtectedGlobs, but the
+// whole file is kit-generated — opencode.json is NOT listed: it is user-owned mixed config).
+const CLI_ADAPTER_PATHS = ['.clinerules/qa-gate.md', '.cursor/rules/qa-gate.mdc', '.opencode/plugin/qa-gate.js'];
 export function engineUpdateConsistent(cwd) {
   if (!cwd) return false;
   const ver = readVersionFile(cwd);
@@ -924,7 +927,7 @@ export function gateScope(files, cfg, ctx, scope, routed) {
       if (GATE_CONTROL_FILES.has(f.path)) continue;
       // CLI install artifacts (skill dirs, consistent engine batch) are human/update-owned;
       // scope never applies to them in a worktree — protected handling covers them.
-      if (matchAny(f.path, CLI_SKILL_PATHS, true) || (matchAny(f.path, CLI_ENGINE_PATHS, true) && engineUpdateConsistent(ctx.cwd))) continue;
+      if (matchAny(f.path, CLI_SKILL_PATHS, true) || matchAny(f.path, CLI_ADAPTER_PATHS, true) || (matchAny(f.path, CLI_ENGINE_PATHS, true) && engineUpdateConsistent(ctx.cwd))) continue;
       // An intentional control-plane change (QA_GATE_CHANGE=1) also excuses pending protected
       // path edits from scope; tool-level protections still deny agents from making them.
       if (ctx.gateChange && isProtectedPath(f.path, cfg)) continue;

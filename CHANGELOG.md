@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+
+### Fixed
+- **Adapter policy files no longer deadlock after `update`:** `.clinerules/qa-gate.md`, `.cursor/rules/qa-gate.mdc`, and `.opencode/plugin/qa-gate.js` are wholly kit-generated (like the skill dirs), so a worktree change to them is `P003` (`warn`) and never `S001`. CI still fails them without the gate-change label. `opencode.json` remains user-owned and is not exempted.
+
 ## 0.4.1
 
 ### Fixed

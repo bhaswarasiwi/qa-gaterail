@@ -1667,6 +1667,12 @@ test('SKD-01: installed qa-gate skill dirs are protected (agent edit denied, CLI
   assert.equal(r.findings.find((f) => f.code === 'P001' && f.path === '.claude/skills/qa-gate/SKILL.md'), undefined, 'CLI-written skill dir must not be P001 in worktree');
   assert.equal(r.findings.find((f) => f.code === 'P003' && f.path === '.claude/skills/qa-gate/SKILL.md')?.sev, 'warn');
   assert.ok(!r.findings.some((f) => f.code === 'S001' && f.path === '.claude/skills/qa-gate/SKILL.md'), 'skill dir must never be S001 in worktree');
+  // Adapter policy files rewritten by update/install behave the same way.
+  put(cwd, '.clinerules/qa-gate.md', '# regenerated\n');
+  const ra = await check(cwd);
+  assert.equal(ra.findings.find((f) => f.code === 'P003' && f.path === '.clinerules/qa-gate.md')?.sev, 'warn');
+  assert.ok(!ra.findings.some((f) => f.code === 'P001' && f.path === '.clinerules/qa-gate.md'));
+  assert.ok(!ra.findings.some((f) => f.code === 'S001' && f.path === '.clinerules/qa-gate.md'));
   // CI still treats it as a hard protected change without the gate-change label.
   sh(cwd, 'add', '-A'); sh(cwd, 'commit', '-q', '-m', 'skill update');
   const rc = await qa.runCheck({ cwd, mode: 'ci', base: 'main' });

@@ -107,7 +107,9 @@ The flag is also meaningful in CI on gate-change PRs (label/workflow input),
 where human review is the source of trust.
 
 Files written by `update`/`install` itself (`.qa/qa.mjs`, `.qa/.version`,
-`.qa/adapters/**`, and the installed `*/skills/qa-gate/**` dirs) are the
-exception: the engine files are auto-excused (`P003` warn) whenever their hash
-matches `.qa/.version`, and skill-dir changes are excused from `S001` because
-those paths are protected — a normal `git commit` after `update` needs no flag.
+`.qa/adapters/**`, the installed `*/skills/qa-gate/**` dirs, and the adapter
+policy files `.clinerules/qa-gate.md`, `.cursor/rules/qa-gate.mdc`,
+`.opencode/plugin/qa-gate.js`) are the exception: the engine files are
+auto-excused (`P003` warn) whenever their hash matches `.qa/.version`, and
+skill/adapter files are excused from `S001` because those paths are protected —
+a normal `git commit` after `update` needs no flag.
